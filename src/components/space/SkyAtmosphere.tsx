@@ -88,14 +88,14 @@ const skyFrag = /* glsl */ `
     // optical depth grows toward the horizon
     float horizon = pow(1.0 - clamp(abs(up), 0.0, 1.0), 3.4);
     vec3 zenith = vec3(0.008, 0.014, 0.033);
-    vec3 mid    = vec3(0.017, 0.041, 0.086);
-    vec3 low    = vec3(0.055, 0.089, 0.138);
+    vec3 mid    = vec3(0.010, 0.022, 0.048);
+    vec3 low    = vec3(0.020, 0.034, 0.058);
     vec3 sky = mix(zenith, mid, smoothstep(0.75, 0.05, up));
-    sky = mix(sky, low, horizon * 0.85);
+    sky = mix(sky, low, horizon * 0.6);
 
     // city / facility airglow hugging the horizon
-    float glow = pow(max(0.0, 1.0 - abs(up) * 7.0), 2.6);
-    sky += vec3(0.115, 0.072, 0.030) * glow * dens * 0.9;
+    float glow = pow(max(0.0, 1.0 - abs(up) * 16.0), 3.2);
+    sky += vec3(0.075, 0.048, 0.022) * glow * dens * 0.7;
 
     // moon scattering halo
     float mdot = max(0.0, dot(dir, uMoonDir));

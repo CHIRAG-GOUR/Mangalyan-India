@@ -201,7 +201,7 @@ export function MissionControl({ sim, onRestart }: { sim: LaunchSimulation; onRe
       </div>
 
       {/* ---------- left column ---------- */}
-      <div className="absolute left-6 top-24 flex w-[268px] flex-col gap-2.5">
+      <div className="absolute left-6 top-24 flex w-[260px] flex-col gap-2">
         <Panel title="Flight telemetry">
           <Readout label="Altitude" value={num(s.altitude / 1000, 3)} unit="km" />
           <Readout label="Velocity" value={num(s.velocity, 1)} unit="m/s" />
@@ -221,7 +221,7 @@ export function MissionControl({ sim, onRestart }: { sim: LaunchSimulation; onRe
       </div>
 
       {/* ---------- right column ---------- */}
-      <div className="absolute right-6 top-24 flex w-[288px] flex-col gap-2.5">
+      <div className="absolute right-6 top-24 flex max-h-[calc(100vh-15rem)] w-[276px] flex-col gap-2 overflow-hidden">
         <Panel title="Stage 1 · 21 × RAPTOR-CLASS">
           <EngineGrid s={s} />
           <div className="mt-2">

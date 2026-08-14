@@ -128,7 +128,7 @@ function SceneContents({ sim }: { sim: LaunchSimulation }) {
       <Facility sim={sim} />
       <Vehicle sim={sim} />
       <Driver sim={sim} />
-      <fog attach="fog" args={["#0b1018", 900, 5200]} />
+      <fog attach="fog" args={["#070a10", 700, 4200]} />
     </>
   );
 }
