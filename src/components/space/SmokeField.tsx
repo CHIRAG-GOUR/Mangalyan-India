@@ -2,7 +2,7 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { puff } from "./textures";
-import type { LaunchSimulation } from "@/sim/simulation";
+import type { SimulationEngine } from "@/sim/engine";
 
 /**
  * GPU particle system. All motion is integrated analytically in the vertex
@@ -89,12 +89,12 @@ const frag = /* glsl */ `
 `;
 
 interface SmokeProps {
-  sim: LaunchSimulation;
+  engine: SimulationEngine;
   count?: number;
   mode?: 0 | 1;
 }
 
-export function SmokeField({ sim, count = 3400, mode = 0 }: SmokeProps) {
+export function SmokeField({ engine, count = 3400, mode = 0 }: SmokeProps) {
   const map = puff();
   const geo = useMemo(() => {
     const g = new THREE.BufferGeometry();
@@ -144,12 +144,12 @@ export function SmokeField({ sim, count = 3400, mode = 0 }: SmokeProps) {
 
   const ref = useRef<THREE.Points>(null);
   useFrame(({ clock }) => {
-    const s = sim.s;
+    const s = engine.snapshot();
     const u = mat.uniforms;
     u["uTime"]!.value = clock.elapsedTime;
     const intensity = mode === 0 ? s.padSmoke : Math.min(1, s.delugeFlow * (0.25 + s.plume));
     u["uIntensity"]!.value = intensity;
-    u["uLightPower"]!.value = s.plume * Math.exp(-s.altitude / 700);
+    u["uLightPower"]!.value = s.plume * Math.exp(-s.telemetry.altitude / 700);
     if (ref.current) ref.current.visible = intensity > 0.005;
   });
 
@@ -157,7 +157,7 @@ export function SmokeField({ sim, count = 3400, mode = 0 }: SmokeProps) {
 }
 
 /** Vertical water jets from the deluge headers before they flash to steam. */
-export function WaterDeluge({ sim }: { sim: LaunchSimulation }) {
+export function WaterDeluge({ engine }: { engine: SimulationEngine }) {
   const jets = useMemo(() => Array.from({ length: 24 }, (_, i) => (i / 24) * Math.PI * 2), []);
   const group = useRef<THREE.Group>(null);
   const mat = useMemo(
@@ -171,7 +171,7 @@ export function WaterDeluge({ sim }: { sim: LaunchSimulation }) {
     [],
   );
   useFrame(({ clock }) => {
-    const s = sim.s;
+    const s = engine.snapshot();
     mat.opacity = s.delugeFlow * 0.34;
     if (group.current) {
       group.current.visible = s.delugeFlow > 0.02;

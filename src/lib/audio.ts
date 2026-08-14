@@ -11,7 +11,7 @@
  *  - spacecraft interior tone once in vacuum
  */
 
-import type { SimSnapshot } from "@/sim/simulation";
+import type { SimSnapshot } from "@/sim/engine";
 
 function noiseBuffer(ctx: AudioContext, seconds = 4, brown = false) {
   const len = ctx.sampleRate * seconds;
@@ -39,6 +39,8 @@ interface Layer {
 export class MissionAudio {
   ctx: AudioContext | null = null;
   private master!: GainNode;
+  /** True while the mix is faded down for the mission-success music. */
+  private ducked = false;
   private comp!: DynamicsCompressorNode;
   private layers: Record<string, Layer> = {};
   private pumpOscs: OscillatorNode[] = [];
@@ -133,9 +135,25 @@ export class MissionAudio {
     this.started = true;
   }
 
+  /**
+   * Fades the whole mission mix down so a piece of music can take over, and
+   * back up afterwards. Separate from setMuted so the user's own mute toggle
+   * is not overwritten by the ducking (spec §62).
+   */
+  duck(active: boolean, seconds = 1.6) {
+    if (!this.master || !this.ctx) return;
+    this.ducked = active;
+    const target = active ? 0 : this.muted ? 0 : 0.85;
+    this.master.gain.setTargetAtTime(target, this.ctx.currentTime, seconds / 3);
+  }
+
   setMuted(m: boolean) {
     this.muted = m;
-    if (this.master && this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.85, this.ctx.currentTime, 0.15);
+    if (this.master && this.ctx) {
+      // While ducked for music, stay silent regardless of the mute toggle.
+      const target = m || this.ducked ? 0 : 0.85;
+      this.master.gain.setTargetAtTime(target, this.ctx.currentTime, 0.15);
+    }
   }
 
   /** short countdown / caution tone */
@@ -186,6 +204,18 @@ export class MissionAudio {
    * @param interior true when the listener is on-board / in vacuum
    */
   update(s: SimSnapshot, camDist: number, interior: boolean) {
+    // Flight quantities now live under `telemetry`; alias them so the mix
+    // below reads the same as before.
+    const altitude = s.telemetry.altitude;
+    const machNumber = s.telemetry.mach;
+    // Seconds relative to ignition, for the pre-launch facility ambience.
+    const t = s.telemetry.missionTime - 10;
+    const airDensity = s.telemetry.airDensity;
+    const dynamicPressure = s.telemetry.dynamicPressure;
+    // Aggregate turbopump spin-up across every motor still attached.
+    const spool =
+      s.motors.filter((m) => !m.separated).reduce((a, m) => a + m.ignition, 0) /
+      Math.max(1, s.motors.filter((m) => !m.separated).length);
     const ctx = this.ctx;
     if (!ctx || !this.started) return;
     const now = ctx.currentTime;
@@ -197,18 +227,18 @@ export class MissionAudio {
     // acoustic distance attenuation + air absorption
     const dist = Math.max(30, camDist);
     const atten = Math.min(1, 260 / dist);
-    const airborne = s.airDensity / 1.225;
+    const airborne = airDensity / 1.225;
     const vacuum = interior || airborne < 0.002;
 
     const facility = vacuum ? 0 : Math.min(1, 900 / dist) * (1 - s.plume * 0.6);
     set("hvac", 0.06 * facility);
     set("hum", 0.035 * facility);
-    set("machinery", 0.055 * facility * (0.4 + 0.6 * (s.t > -12 ? 1 : 0.3)));
+    set("machinery", 0.055 * facility * (0.4 + 0.6 * (t > -12 ? 1 : 0.3)));
 
-    const venting = s.t > -14 && s.t < 0.5 ? 1 : 0;
+    const venting = t > -14 && t < 0.5 ? 1 : 0;
     set("vent", vacuum ? 0 : 0.05 * venting * atten);
 
-    const avgSpool = s.engines.reduce((a, e) => a + e.spool, 0) / Math.max(1, s.engines.length);
+    const avgSpool = spool;
     this.pumpGain.gain.setTargetAtTime(vacuum ? 0.008 * avgSpool : 0.05 * avgSpool * atten, now, 0.1);
     const pumpHz = 90 + avgSpool * 520;
     this.pumpOscs.forEach((o, i) => {
@@ -220,12 +250,12 @@ export class MissionAudio {
     const power = s.plume;
     set("roar", (vacuum ? 0.03 : 0.34) * power * atten, 0.08);
     filt("roar", vacuum ? 300 : 380 + 2200 * atten);
-    set("rumble", (vacuum ? 0.05 : 0.5) * power * (0.5 + 0.5 * Math.exp(-s.altitude / 3000)) * (0.35 + 0.65 * atten), 0.1);
+    set("rumble", (vacuum ? 0.05 : 0.5) * power * (0.5 + 0.5 * Math.exp(-altitude / 3000)) * (0.35 + 0.65 * atten), 0.1);
 
     // aerodynamic roar: q-driven, disappears in vacuum
-    const aero = Math.min(1, s.dynamicPressure / 30_000) * airborne;
+    const aero = Math.min(1, dynamicPressure / 30_000) * airborne;
     set("aero", vacuum ? 0 : 0.16 * aero);
-    filt("aero", 400 + s.machNumber * 900);
+    filt("aero", 400 + machNumber * 900);
 
     set("interior", vacuum ? 0.035 : 0);
   }

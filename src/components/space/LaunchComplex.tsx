@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { BoxBatch, CylBatch, type Xform } from "./instancing";
 import { concrete, engineMetal } from "./textures";
-import type { LaunchSimulation } from "@/sim/simulation";
+import type { SimulationEngine } from "@/sim/engine";
 
 const TOWER_X = -23;
 const TOWER_H = 146;
@@ -104,12 +104,12 @@ function Elevator() {
 }
 
 /** Retractable service arms + crew access arm with white room. */
-function ServiceArms({ sim }: { sim: LaunchSimulation }) {
+function ServiceArms({ engine }: { engine: SimulationEngine }) {
   const arms = [14, 30, 46, 58, 68, 84] as const;
   const groups = useRef<(THREE.Group | null)[]>([]);
   const crew = useRef<THREE.Group>(null);
   useFrame(() => {
-    const t = sim.s.t;
+    const t = engine.snapshot().telemetry.missionTime - 10;
     // arms retract during terminal count, staggered
     groups.current.forEach((g, i) => {
       if (!g) return;
@@ -173,11 +173,11 @@ function ServiceArms({ sim }: { sim: LaunchSimulation }) {
 }
 
 /** Launch mount: hold-down clamps, flame trench, deluge headers. */
-function LaunchMount({ sim }: { sim: LaunchSimulation }) {
+function LaunchMount({ engine }: { engine: SimulationEngine }) {
   const metal = engineMetal();
   const clampRefs = useRef<(THREE.Group | null)[]>([]);
   useFrame(() => {
-    const open = sim.s.holdDown ? 0 : 1;
+    const open = engine.snapshot().holdDown ? 0 : 1;
     clampRefs.current.forEach((g, i) => {
       if (!g) return;
       g.rotation.z = THREE.MathUtils.lerp(g.rotation.z, -open * 1.1, 0.08 + i * 0.002);
@@ -491,14 +491,14 @@ function FloodMasts() {
   );
 }
 
-export function LaunchComplex({ sim }: { sim: LaunchSimulation }) {
+export function LaunchComplex({ engine }: { engine: SimulationEngine }) {
   return (
     <group>
       <Ground />
       <FlameTrench />
-      <LaunchMount sim={sim} />
+      <LaunchMount engine={engine} />
       <TowerStructure />
-      <ServiceArms sim={sim} />
+      <ServiceArms engine={engine} />
       <GroundSupport />
     </group>
   );

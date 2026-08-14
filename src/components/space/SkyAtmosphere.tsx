@@ -1,7 +1,7 @@
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
-import type { LaunchSimulation } from "@/sim/simulation";
+import type { SimulationEngine } from "@/sim/engine";
 
 /**
  * Sky + deep space background.
@@ -154,7 +154,7 @@ const skyFrag = /* glsl */ `
   }
 `;
 
-export function Sky({ sim }: { sim: LaunchSimulation }) {
+export function Sky({ engine }: { engine: SimulationEngine }) {
   const mat = useMemo(
     () =>
       new THREE.ShaderMaterial({
@@ -176,7 +176,7 @@ export function Sky({ sim }: { sim: LaunchSimulation }) {
   const ref = useRef<THREE.Mesh>(null);
   useFrame(({ clock, camera }) => {
     mat.uniforms["uTime"]!.value = clock.elapsedTime;
-    mat.uniforms["uAltitude"]!.value = sim.s.altitude;
+    mat.uniforms["uAltitude"]!.value = engine.snapshot().telemetry.altitude;
     if (ref.current) ref.current.position.copy(camera.position);
   });
   return (
@@ -263,7 +263,7 @@ const earthFrag = /* glsl */ `
 
 const R_EARTH = 6_371_000;
 
-export function Earth({ sim }: { sim: LaunchSimulation }) {
+export function Earth({ engine }: { engine: SimulationEngine }) {
   const group = useRef<THREE.Group>(null);
   const sunDir = useMemo(() => new THREE.Vector3(-0.4, 0.32, 0.86).normalize(), []);
   const mat = useMemo(
@@ -308,13 +308,14 @@ export function Earth({ sim }: { sim: LaunchSimulation }) {
   );
 
   useFrame(({ clock, camera }) => {
-    const alt = sim.s.altitude;
+    const t = engine.snapshot().telemetry;
+    const alt = t.altitude;
     const visible = alt > 22_000;
     if (group.current) {
       group.current.visible = visible;
       // planet centre stays below the vehicle; downrange motion rotates the globe
-      group.current.position.set(-sim.s.downrange * 0.0, -R_EARTH, 0);
-      group.current.rotation.y = sim.s.downrange / R_EARTH;
+      group.current.position.set(0, -R_EARTH, 0);
+      group.current.rotation.y = t.downrange / R_EARTH;
     }
     mat.uniforms["uTime"]!.value = clock.elapsedTime;
     (mat.uniforms["uCam"]!.value as THREE.Vector3).copy(camera.position);
@@ -334,7 +335,7 @@ export function Earth({ sim }: { sim: LaunchSimulation }) {
 }
 
 /** Thin atmospheric shell seen from outside once the vehicle is high up. */
-export function HighAltitudeHaze({ sim }: { sim: LaunchSimulation }) {
+export function HighAltitudeHaze({ engine }: { engine: SimulationEngine }) {
   const ref = useRef<THREE.Mesh>(null);
   const mat = useMemo(
     () =>
@@ -348,7 +349,7 @@ export function HighAltitudeHaze({ sim }: { sim: LaunchSimulation }) {
     [],
   );
   useFrame(({ camera }) => {
-    const alt = sim.s.altitude;
+    const alt = engine.snapshot().telemetry.altitude;
     // in-atmosphere veiling glare that thins with altitude
     mat.opacity = 0.16 * Math.exp(-alt / 14_000);
     if (ref.current) {
@@ -360,5 +361,104 @@ export function HighAltitudeHaze({ sim }: { sim: LaunchSimulation }) {
     <mesh ref={ref} material={mat} frustumCulled={false}>
       <sphereGeometry args={[4200, 24, 16]} />
     </mesh>
+  );
+}
+
+
+/* -------------------------------------------------------------------- Mars */
+
+const marsFrag = /* glsl */ `
+  precision highp float;
+  varying vec3 vNormal;
+  varying vec3 vWorld;
+  varying vec2 vUv;
+  uniform vec3 uSunDir;
+  uniform vec3 uCam;
+
+  float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float vn(vec2 x){
+    vec2 p = floor(x), f = fract(x);
+    f = f*f*(3.0-2.0*f);
+    return mix(mix(hash(p), hash(p+vec2(1,0)), f.x), mix(hash(p+vec2(0,1)), hash(p+vec2(1,1)), f.x), f.y);
+  }
+  float fbm(vec2 p){ float v=0.0,a=0.5; for(int i=0;i<6;i++){ v+=vn(p)*a; p*=2.07; a*=0.5;} return v; }
+
+  void main() {
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(uCam - vWorld);
+    float sun = dot(N, uSunDir);
+    float day = smoothstep(-0.15, 0.25, sun);
+
+    vec2 uv = vUv * vec2(5.0, 2.5);
+
+    // Basalt plains through oxidised dust, with darker albedo features.
+    float terrain = fbm(uv * 2.2);
+    float dust = fbm(uv * 5.5 + 7.0);
+    vec3 dark  = vec3(0.34, 0.16, 0.10);
+    vec3 rust  = vec3(0.62, 0.30, 0.16);
+    vec3 pale  = vec3(0.78, 0.51, 0.32);
+    vec3 surface = mix(dark, rust, smoothstep(0.35, 0.62, terrain));
+    surface = mix(surface, pale, smoothstep(0.55, 0.85, dust) * 0.55);
+
+    // Craters: sparse ring highlights.
+    float crater = smoothstep(0.72, 0.78, fbm(uv * 11.0 + 21.0));
+    surface = mix(surface, surface * 0.72, crater);
+
+    // Polar caps.
+    float pole = smoothstep(0.80, 0.95, abs(vUv.y - 0.5) * 2.0);
+    surface = mix(surface, vec3(0.90, 0.90, 0.92), pole * 0.85);
+
+    vec3 lit = surface * (0.05 + 1.15 * max(0.0, sun));
+
+    // Thin dusty atmosphere on the limb.
+    float fres = pow(1.0 - max(0.0, dot(N, V)), 3.2);
+    vec3 haze = vec3(0.72, 0.45, 0.30) * fres * (0.20 + 1.1 * max(0.0, sun));
+
+    gl_FragColor = vec4(lit * day + surface * 0.02 + haze, 1.0);
+  }
+`;
+
+/**
+ * Mars. Grows smoothly from a distant point to a hero object as the cruise
+ * progresses, so the journey reads as a journey rather than a jump cut.
+ */
+export function Mars({ engine }: { engine: SimulationEngine }) {
+  const group = useRef<THREE.Group>(null);
+  const sunDir = useMemo(() => new THREE.Vector3(0.55, 0.28, 0.79).normalize(), []);
+  const mat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: earthVert,
+        fragmentShader: marsFrag,
+        uniforms: {
+          uSunDir: { value: sunDir },
+          uCam: { value: new THREE.Vector3() },
+        },
+      }),
+    [sunDir],
+  );
+
+  useFrame(({ camera, clock }) => {
+    const s = engine.snapshot();
+    const p = s.telemetry.marsProgress;
+    if (!group.current) return;
+
+    group.current.visible = p > 0.001;
+    if (p <= 0.001) return;
+
+    // Approach curve: distance closes as the journey completes, so the disc
+    // grows continuously instead of appearing at full size.
+    const distance = THREE.MathUtils.lerp(90_000, 900, Math.pow(p, 1.7));
+    group.current.position.set(-distance * 0.35, distance * 0.22, -distance);
+    group.current.rotation.y = clock.elapsedTime * 0.008;
+    (mat.uniforms["uCam"]!.value as THREE.Vector3).copy(camera.position);
+  });
+
+  return (
+    <group ref={group} visible={false}>
+      <mesh material={mat}>
+        <sphereGeometry args={[340, 96, 64]} />
+      </mesh>
+    </group>
   );
 }

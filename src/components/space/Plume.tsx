@@ -2,8 +2,8 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { noiseTexture } from "./textures";
-import { ENGINES } from "./Rocket";
-import type { LaunchSimulation } from "@/sim/simulation";
+import { NOZZLES } from "./PSLV";
+import type { SimulationEngine } from "@/sim/engine";
 
 /**
  * Engine exhaust: volumetric-looking shader plume with mach diamonds,
@@ -117,10 +117,38 @@ function usePlumeMaterial(add = true) {
   }, [noise, add]);
 }
 
-/** One plume per engine (short) plus one merged column (long). */
-export function Plume({ sim }: { sim: LaunchSimulation }) {
-  const perEngineGeo = useMemo(() => plumeGeometry(14, 1.0), []);
-  const mergedGeo = useMemo(() => plumeGeometry(78, 4.2), []);
+/** A single nozzle's plume, visible only while its motor is lit. */
+function NozzlePlume({
+  id,
+  x,
+  z,
+  geometry,
+  material,
+  engine,
+}: {
+  id: string;
+  x: number;
+  z: number;
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  engine: SimulationEngine;
+}) {
+  const ref = useRef<THREE.Mesh>(null);
+  useFrame(() => {
+    const motor = engine.snapshot().motors.find((m) => m.id === id);
+    if (!ref.current) return;
+    const live = !!motor && !motor.separated && motor.ignition > 0.02;
+    ref.current.visible = live;
+    if (live) ref.current.scale.setScalar(0.6 + 0.4 * motor.ignition);
+  });
+  return <mesh ref={ref} geometry={geometry} material={material} position={[x, -1.9, z]} visible={false} />;
+}
+
+/** One plume per nozzle (short) plus one merged column (long). */
+export function Plume({ engine }: { engine: SimulationEngine }) {
+  const coreGeo = useMemo(() => plumeGeometry(9, 0.95), []);
+  const strapOnGeo = useMemo(() => plumeGeometry(6, 0.4), []);
+  const mergedGeo = useMemo(() => plumeGeometry(34, 1.9), []);
   const matA = usePlumeMaterial();
   const matB = usePlumeMaterial();
   const light = useRef<THREE.PointLight>(null);
@@ -129,8 +157,9 @@ export function Plume({ sim }: { sim: LaunchSimulation }) {
   const mergedRef = useRef<THREE.Group>(null);
 
   useFrame(({ clock }, dt) => {
-    const s = sim.s;
+    const s = engine.snapshot();
     const p = s.plume;
+    const motors = s.motors;
     matA.uniforms["uTime"]!.value = clock.elapsedTime;
     matB.uniforms["uTime"]!.value = clock.elapsedTime * 0.7;
     matA.uniforms["uPower"]!.value = p;
@@ -140,42 +169,49 @@ export function Plume({ sim }: { sim: LaunchSimulation }) {
 
     const flicker = 0.86 + 0.14 * Math.sin(clock.elapsedTime * 37.0) * Math.sin(clock.elapsedTime * 13.7);
     if (light.current) {
-      light.current.intensity = p * 5_200_000 * flicker;
+      light.current.intensity = p * 900_000 * flicker;
       light.current.color.setRGB(1, 0.55 + 0.1 * flicker, 0.24);
     }
     if (light2.current) {
-      light2.current.intensity = p * 900_000 * flicker;
+      light2.current.intensity = p * 160_000 * flicker;
     }
     if (mergedRef.current) {
       mergedRef.current.visible = p > 0.02;
       // merged column shortens once out of ground effect
-      const near = Math.exp(-s.altitude / 900);
+      const near = Math.exp(-s.telemetry.altitude / 900);
       mergedRef.current.scale.setScalar(0.55 + 0.75 * near + 0.5 * s.plumeExpansion);
     }
     if (groundGlow.current) {
-      const near = Math.exp(-s.altitude / 260);
+      const near = Math.exp(-s.telemetry.altitude / 260);
       const m = groundGlow.current.material as THREE.MeshBasicMaterial;
       m.opacity = p * near * 0.85;
       groundGlow.current.scale.setScalar(1 + near * 0.6 + p * 0.3);
       groundGlow.current.visible = m.opacity > 0.01;
-      void dt;
-    }
+      }
   });
 
   return (
     <group>
-      {ENGINES.map((e, i) => (
-        <mesh key={i} geometry={perEngineGeo} material={matA} position={[e.x, -3.6, e.z]} />
+      {NOZZLES.map((n) => (
+        <NozzlePlume
+          key={n.id}
+          id={n.id}
+          x={n.x}
+          z={n.z}
+          geometry={n.id === "PS1" ? coreGeo : strapOnGeo}
+          material={matA}
+          engine={engine}
+        />
       ))}
-      <group ref={mergedRef} position={[0, -6, 0]}>
+      <group ref={mergedRef} position={[0, -3, 0]}>
         <mesh geometry={mergedGeo} material={matB} />
       </group>
       {/* engine-plane light: this is what lights the pad, tower and smoke */}
-      <pointLight ref={light} position={[0, -6, 0]} distance={2600} decay={2} color="#ff8a3c" />
-      <pointLight ref={light2} position={[0, 12, 0]} distance={700} decay={2} color="#ffb066" />
+      <pointLight ref={light} position={[0, -3, 0]} distance={900} decay={2} color="#ff8a3c" />
+      <pointLight ref={light2} position={[0, 6, 0]} distance={260} decay={2} color="#ffb066" />
       {/* impingement glow on the deflector */}
-      <mesh ref={groundGlow} position={[0, -14.5, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[26, 48]} />
+      <mesh ref={groundGlow} position={[0, -6.5, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <circleGeometry args={[11, 48]} />
         <meshBasicMaterial color="#ffb15e" transparent opacity={0} blending={THREE.AdditiveBlending} depthWrite={false} />
       </mesh>
     </group>

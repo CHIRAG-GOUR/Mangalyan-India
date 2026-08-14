@@ -1,118 +1,149 @@
 import { Suspense, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { EffectComposer, Bloom, Vignette, ToneMapping, ChromaticAberration, Noise, SMAA } from "@react-three/postprocessing";
+import {
+  EffectComposer,
+  Bloom,
+  Vignette,
+  ToneMapping,
+  ChromaticAberration,
+  Noise,
+  SMAA,
+} from "@react-three/postprocessing";
 import { BlendFunction, ToneMappingMode } from "postprocessing";
-import { Rocket } from "./Rocket";
+import { PSLV } from "./PSLV";
 import { LaunchComplex } from "./LaunchComplex";
 import { Plume } from "./Plume";
 import { SmokeField, WaterDeluge } from "./SmokeField";
-import { Sky, Earth, HighAltitudeHaze } from "./SkyAtmosphere";
-import { CameraDirector } from "./CameraDirector";
-import { LaunchSimulation } from "@/sim/simulation";
+import { Sky, Earth, Mars, HighAltitudeHaze } from "./SkyAtmosphere";
+import { CameraRig } from "./CameraRig";
+import { DetachedHardware } from "./DetachedHardware";
+import { Selection } from "./Selection";
+import type { SimulationEngine } from "@/sim/engine";
 import { missionAudio } from "@/lib/audio";
 import { viewStore } from "@/sim/viewStore";
 
-/** The vehicle group is translated by the simulation — nothing is keyframed. */
-function Vehicle({ sim }: { sim: LaunchSimulation }) {
+/**
+ * The launch complex geometry was authored for a 118 m vehicle. PSLV-XL is
+ * 44.4 m, so the whole facility is scaled to match — which keeps every piece
+ * of its detail while putting the tower at roughly the height of the Mobile
+ * Service Tower at Sriharikota.
+ */
+const FACILITY_SCALE = 0.52;
+
+/**
+ * The vehicle sits at the origin and the world moves beneath it. At orbital
+ * altitudes the numbers get large enough to lose float precision, so the
+ * vehicle stays put and the ground drops away instead.
+ */
+function Vehicle({ engine }: { engine: SimulationEngine }) {
   const g = useRef<THREE.Group>(null);
   useFrame(({ clock }) => {
-    const s = sim.s;
+    const s = engine.snapshot();
     if (!g.current) return;
-    g.current.position.set(s.downrange, s.altitude, 0);
-    // pitch program + structural sway from vibration
-    const sway = s.shake * 0.0022 * Math.sin(clock.elapsedTime * 8.3);
-    g.current.rotation.z = -(Math.PI / 2 - s.pitch) + sway;
+    // Structural sway from acoustic and aerodynamic loading.
+    const sway = s.shake * 0.0016 * Math.sin(clock.elapsedTime * 8.3);
+    g.current.rotation.z = -(Math.PI / 2 - s.telemetry.pitch) + sway;
   });
   return (
     <group ref={g}>
-      <Rocket sim={sim} />
-      <Plume sim={sim} />
+      <PSLV engine={engine} />
+      <Plume engine={engine} />
     </group>
   );
 }
 
-/** Facility geometry is heavy — retire it once the vehicle is far above it. */
-function Facility({ sim }: { sim: LaunchSimulation }) {
+/** The pad drops away beneath the vehicle and is retired once far below. */
+function Facility({ engine }: { engine: SimulationEngine }) {
   const g = useRef<THREE.Group>(null);
   useFrame(() => {
-    if (g.current) g.current.visible = sim.s.altitude < 30_000;
+    if (!g.current) return;
+    const alt = engine.snapshot().telemetry.altitude;
+    g.current.position.y = -alt;
+    g.current.visible = alt < 30_000;
   });
   return (
     <group ref={g}>
-      <LaunchComplex sim={sim} />
-      <SmokeField sim={sim} mode={0} count={3600} />
-      <SmokeField sim={sim} mode={1} count={2200} />
-      <WaterDeluge sim={sim} />
+      <group scale={FACILITY_SCALE}>
+        <LaunchComplex engine={engine} />
+      </group>
+      <SmokeField engine={engine} mode={0} count={3600} />
+      <SmokeField engine={engine} mode={1} count={2200} />
+      <WaterDeluge engine={engine} />
     </group>
   );
 }
 
-function Driver({ sim }: { sim: LaunchSimulation }) {
-  const dist = useRef(400);
-  const { camera } = useThree();
+function Driver({ engine }: { engine: SimulationEngine }) {
+  const dist = useRef(200);
   const lastEventCount = useRef(0);
-  const lastBeepSec = useRef(999);
+  const lastBeep = useRef(999);
 
   useFrame((_, dt) => {
-    sim.update(dt);
-    const s = sim.s;
-    const interior = viewStore.get().camera === "ONBOARD" && s.altitude > 70_000;
+    engine.update(dt);
+    engine.updateDeluge(dt);
+    const s = engine.snapshot();
+
+    const interior = viewStore.get().camera === "ONBOARD" && s.telemetry.altitude > 70_000;
     missionAudio.update(s, dist.current, interior);
 
-    // countdown ticks
-    const sec = Math.ceil(-s.t);
-    if (s.t < 0 && s.t > -11 && sec !== lastBeepSec.current) {
-      lastBeepSec.current = sec;
-      missionAudio.beep(sec <= 3 ? 1500 : 1150, 0.07, 0.05);
+    // Countdown ticks, one per second of the terminal count.
+    if (s.state === "COUNTDOWN") {
+      const sec = Math.ceil(s.countdown);
+      if (sec !== lastBeep.current && sec >= 0 && sec <= 10) {
+        lastBeep.current = sec;
+        missionAudio.beep(sec <= 3 ? 1500 : 1150, 0.07, 0.05);
+      }
+    } else {
+      lastBeep.current = 999;
     }
+
     if (s.events.length !== lastEventCount.current) {
       lastEventCount.current = s.events.length;
       missionAudio.radioCall();
     }
-
-    // fog thickens near the ground, disappears with altitude
-    void camera;
   });
-  return <CameraDirector sim={sim} onDistance={(d) => (dist.current = d)} />;
+
+  return <CameraRig engine={engine} onDistance={(d) => (dist.current = d)} />;
 }
 
-function Lighting({ sim }: { sim: LaunchSimulation }) {
+function Lighting({ engine }: { engine: SimulationEngine }) {
   const moon = useRef<THREE.DirectionalLight>(null);
   const hemi = useRef<THREE.HemisphereLight>(null);
   useFrame(() => {
-    const s = sim.s;
-    // above the atmosphere the fill light disappears and the sun takes over
-    const space = THREE.MathUtils.clamp((s.altitude - 40_000) / 60_000, 0, 1);
+    const alt = engine.snapshot().telemetry.altitude;
+    // Above the atmosphere the fill light disappears and the sun takes over.
+    const space = THREE.MathUtils.clamp((alt - 40_000) / 60_000, 0, 1);
     if (hemi.current) hemi.current.intensity = 0.16 * (1 - space) + 0.02;
     if (moon.current) moon.current.intensity = 1.5 + space * 4.5;
   });
   return (
     <>
-      {/* moonlight — the only natural light on a night pad */}
       <directionalLight
         ref={moon}
-        position={[900, 700, -1200]}
+        position={[400, 320, -520]}
         intensity={1.5}
         color="#93b4e8"
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-near={1}
-        shadow-camera-far={2200}
-        shadow-camera-left={-260}
-        shadow-camera-right={260}
-        shadow-camera-top={320}
-        shadow-camera-bottom={-120}
+        shadow-camera-far={1200}
+        shadow-camera-left={-110}
+        shadow-camera-right={110}
+        shadow-camera-top={140}
+        shadow-camera-bottom={-50}
         shadow-bias={-0.0004}
       />
       <hemisphereLight ref={hemi} args={["#1b2740", "#0a0b0d", 0.16]} />
-      {/* cold facility fill from the flood masts' bounce */}
-      <pointLight position={[60, 20, 60]} intensity={9000} distance={400} decay={2} color="#8fb2e0" />
+      <pointLight position={[28, 10, 28]} intensity={2200} distance={180} decay={2} color="#8fb2e0" />
+      {/* Rim light: keeps the vehicle readable in space without lighting the
+          whole scene like daylight. */}
+      <directionalLight position={[-180, 40, -140]} intensity={0.9} color="#9fc4ff" />
     </>
   );
 }
 
-function SceneContents({ sim }: { sim: LaunchSimulation }) {
+function SceneContents({ engine }: { engine: SimulationEngine }) {
   const { gl } = useThree();
   useMemo(() => {
     gl.toneMappingExposure = 1.0;
@@ -121,19 +152,28 @@ function SceneContents({ sim }: { sim: LaunchSimulation }) {
 
   return (
     <>
-      <Sky sim={sim} />
-      <Earth sim={sim} />
-      <HighAltitudeHaze sim={sim} />
-      <Lighting sim={sim} />
-      <Facility sim={sim} />
-      <Vehicle sim={sim} />
-      <Driver sim={sim} />
-      <fog attach="fog" args={["#070a10", 700, 4200]} />
+      <Sky engine={engine} />
+      <Earth engine={engine} />
+      <Mars engine={engine} />
+      <HighAltitudeHaze engine={engine} />
+      <Lighting engine={engine} />
+      <Facility engine={engine} />
+      <Vehicle engine={engine} />
+      <DetachedHardware engine={engine} />
+      <Selection engine={engine} />
+      <Driver engine={engine} />
+      <fog attach="fog" args={["#070a10", 400, 2400]} />
     </>
   );
 }
 
-export function LaunchScene({ sim }: { sim: LaunchSimulation }) {
+export function LaunchScene({
+  engine,
+  onReady,
+}: {
+  engine: SimulationEngine;
+  onReady?: () => void;
+}) {
   return (
     <Canvas
       shadows
@@ -144,15 +184,21 @@ export function LaunchScene({ sim }: { sim: LaunchSimulation }) {
         logarithmicDepthBuffer: true,
         toneMapping: THREE.ACESFilmicToneMapping,
       }}
-      camera={{ position: [260, 90, 300], fov: 38, near: 0.35, far: 40_000_000 }}
+      camera={{ position: [90, 34, 105], fov: 38, near: 0.2, far: 40_000_000 }}
       onCreated={({ scene }) => {
         scene.background = null;
+        onReady?.();
       }}
     >
       <Suspense fallback={null}>
-        <SceneContents sim={sim} />
+        <SceneContents engine={engine} />
         <EffectComposer multisampling={0}>
-          <Bloom mipmapBlur intensity={1.15} luminanceThreshold={0.62} luminanceSmoothing={0.28} radius={0.82} />
+          {/*
+            Bloom threshold sits above the plume's core brightness. The previous
+            0.62 let the exhaust blow the entire frame to white for several
+            seconds at ignition.
+          */}
+          <Bloom mipmapBlur intensity={0.85} luminanceThreshold={0.95} luminanceSmoothing={0.22} radius={0.75} />
           <ChromaticAberration offset={new THREE.Vector2(0.00035, 0.00045)} />
           <Noise premultiply blendFunction={BlendFunction.SCREEN} opacity={0.045} />
           <Vignette eskil={false} offset={0.24} darkness={0.82} />

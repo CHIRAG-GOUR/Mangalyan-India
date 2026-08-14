@@ -158,6 +158,14 @@
   --hud-line: oklch(0.44 0.03 220);
   --hud-panel: oklch(0.17 0.016 245);
 
+  /* Indian national colours, from the flag specification (spec §58).
+     Used for mission identity and success states only — never as a global
+     recolour of the interface. */
+  --india-saffron: oklch(0.74 0.16 55);
+  --india-white: oklch(0.97 0.005 100);
+  --india-green: oklch(0.55 0.13 152);
+  --india-navy: oklch(0.36 0.11 265);
+
   --status-go: oklch(0.82 0.17 152);
   --status-warn: oklch(0.83 0.16 78);
   --status-bad: oklch(0.65 0.21 25);
@@ -177,6 +185,10 @@
   --color-hud-accent: var(--hud-accent);
   --color-hud-line: var(--hud-line);
   --color-hud-panel: var(--hud-panel);
+  --color-india-saffron: var(--india-saffron);
+  --color-india-white: var(--india-white);
+  --color-india-green: var(--india-green);
+  --color-india-navy: var(--india-navy);
   --color-status-go: var(--status-go);
   --color-status-warn: var(--status-warn);
   --color-status-bad: var(--status-bad);
@@ -207,3 +219,33 @@ body {
 }
 .animate-hud-scan { animation: hud-scan 7s linear infinite; }
 .animate-hud-flicker { animation: hud-flicker 4.5s ease-in-out infinite; }
+
+/* Procedural cloth motion for the mission-success flag. A transform-based
+   wave rather than a cloth simulation: same read, cannot fail to load. */
+@keyframes flag-wave {
+  0%,
+  100% {
+    transform: perspective(700px) rotateY(-7deg) skewY(-1.2deg) scaleY(1);
+  }
+  25% {
+    transform: perspective(700px) rotateY(3deg) skewY(1.4deg) scaleY(0.985);
+  }
+  50% {
+    transform: perspective(700px) rotateY(7deg) skewY(0.6deg) scaleY(1.01);
+  }
+  75% {
+    transform: perspective(700px) rotateY(1deg) skewY(-1.6deg) scaleY(0.99);
+  }
+}
+
+.flag-wave {
+  animation: flag-wave 5.5s ease-in-out infinite;
+  transform-origin: left center;
+  filter: drop-shadow(0 10px 26px rgb(0 0 0 / 0.55));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flag-wave {
+    animation: none;
+  }
+}
