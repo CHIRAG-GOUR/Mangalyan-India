@@ -153,7 +153,7 @@ export function LaunchScene({ sim }: { sim: LaunchSimulation }) {
         <SceneContents sim={sim} />
         <EffectComposer multisampling={0}>
           <Bloom mipmapBlur intensity={1.15} luminanceThreshold={0.62} luminanceSmoothing={0.28} radius={0.82} />
-          <ChromaticAberration offset={new THREE.Vector2(0.00035, 0.00045)} radialModulation={false} modulationOffset={0} />
+          <ChromaticAberration offset={new THREE.Vector2(0.00035, 0.00045)} />
           <Noise premultiply blendFunction={BlendFunction.SCREEN} opacity={0.045} />
           <Vignette eskil={false} offset={0.24} darkness={0.82} />
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
