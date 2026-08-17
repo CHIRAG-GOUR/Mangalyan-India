@@ -277,8 +277,16 @@ function Ground() {
   }, [tex]);
   return (
     <group>
+      {/*
+        The pad apron proper. This used to be a 6 km square of concrete with
+        black beyond it; the surrounding island, coastline and sea now come from
+        Terrain, which is fully opaque by 1400 m out, so this only has to cover
+        the facility itself. Note the whole complex is drawn at FACILITY_SCALE
+        (0.52), so this radius lands at ~1.5 km in world metres — just past the
+        point where the terrain has taken over.
+      */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.05, 0]} receiveShadow material={mat}>
-        <planeGeometry args={[6000, 6000]} />
+        <circleGeometry args={[2900, 96]} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]} receiveShadow material={apron}>
         <circleGeometry args={[130, 64]} />

@@ -2,6 +2,12 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { puff } from "./textures";
+import {
+  LOGDEPTH_FRAG,
+  LOGDEPTH_PARS_FRAG,
+  LOGDEPTH_PARS_VERT,
+  LOGDEPTH_VERT,
+} from "./shaderChunks";
 import type { SimulationEngine } from "@/sim/engine";
 
 /**
@@ -13,6 +19,7 @@ import type { SimulationEngine } from "@/sim/engine";
  */
 
 const vert = /* glsl */ `
+  ${LOGDEPTH_PARS_VERT}
   attribute vec4 aSeed;      // x,z direction seed | y speed | w phase
   attribute float aLife;
   uniform float uTime;
@@ -57,10 +64,12 @@ const vert = /* glsl */ `
     gl_PointSize = grow * (300.0 / max(1.0, -mv.z)) * mix(0.6, 1.0, uIntensity);
     if (uIntensity < 0.01 || fade <= 0.001) gl_PointSize = 0.0;
     gl_Position = projectionMatrix * mv;
+    ${LOGDEPTH_VERT}
   }
 `;
 
 const frag = /* glsl */ `
+  ${LOGDEPTH_PARS_FRAG}
   uniform sampler2D uMap;
   uniform float uIntensity;
   uniform vec3 uTint;
@@ -72,6 +81,7 @@ const frag = /* glsl */ `
   varying float vDist;
 
   void main() {
+    ${LOGDEPTH_FRAG}
     vec4 tex = texture2D(uMap, gl_PointCoord);
     float a = tex.a;
     if (a < 0.01) discard;

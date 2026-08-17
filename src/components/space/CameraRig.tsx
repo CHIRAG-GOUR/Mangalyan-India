@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
-import { NOSE_TOP } from "./PSLV";
+import { NOSE_TOP, PS1_TOP, PS2_TOP, PS3_TOP } from "./PSLV";
 import { viewStore, type CameraId } from "@/sim/viewStore";
 import type { SimulationEngine } from "@/sim/engine";
 
@@ -28,6 +28,50 @@ import type { SimulationEngine } from "@/sim/engine";
 
 const tmp = new THREE.Vector3();
 
+/**
+ * How long the director holds the separation shot, in mission-clock seconds.
+ *
+ * The staging run fires at t = 24, 27, 30, 35, 39 and 43 — gaps of three to
+ * five seconds. A hold shorter than the longest gap makes the director cut back
+ * to the follow shot between every separation, and since each cut cross-fades
+ * over 1.6 s between framings 60 m and 340 m apart, the camera never settles:
+ * it reads as constant lag and flip-flopping. At 5.5 s the whole staging
+ * sequence chains into one continuous shot that re-aims at each joint as it
+ * goes, and releases once the vehicle is done shedding hardware.
+ *
+ * Measured on the mission clock, not wall time, so it holds equally at 0.25x
+ * and 5x.
+ */
+const SEP_HOLD = 5.5;
+
+/** Slow vertical sweep for the close-up, centred on whatever is left flying. */
+function closeSweep(e: SimulationEngine, t: number) {
+  return vehicleCentre(e) - 12 + 24 * (0.5 + 0.5 * Math.sin(t * 0.045));
+}
+
+/** Height on the stack of the joint that just let go, for aiming the shot. */
+function separationHeight(e: SimulationEngine) {
+  const s = e.snapshot();
+  const t = s.telemetry;
+  let best = -1;
+  let y = 20;
+  for (const b of s.bodies) {
+    if (t.missionTime - b.separatedAt > SEP_HOLD) continue;
+    if (b.separatedAt <= best) continue;
+    best = b.separatedAt;
+    y = b.id.startsWith("SOM")
+      ? 9
+      : b.id.startsWith("SHIELD")
+        ? 41
+        : b.id === "PS1"
+          ? PS1_TOP
+          : b.id === "PS2"
+            ? PS2_TOP
+            : PS3_TOP;
+  }
+  return y;
+}
+
 interface Shot {
   pos: (v: THREE.Vector3, e: SimulationEngine, t: number) => void;
   look: (v: THREE.Vector3, e: SimulationEngine, t: number) => void;
@@ -38,13 +82,41 @@ interface Shot {
 const altOf = (e: SimulationEngine) => e.snapshot().telemetry.altitude;
 
 /**
+ * Mid-height of what is actually left of the vehicle.
+ *
+ * The stack is drawn at fixed heights and spent stages are removed from the
+ * bottom, so the surviving vehicle climbs the Y axis as the flight goes on: the
+ * full stack is centred at 22 m, but after PS3 separation only the 36.7–44.4 m
+ * section remains. Every shot aimed at a hard-coded y = 22, which left the
+ * spacecraft drifting to the top of frame over empty space.
+ */
+function vehicleCentre(e: SimulationEngine) {
+  switch (e.snapshot().activeStage) {
+    case 2:
+      return (PS1_TOP + NOSE_TOP) / 2;
+    case 3:
+      return (PS2_TOP + NOSE_TOP) / 2;
+    case 4:
+      return (PS3_TOP + NOSE_TOP) / 2;
+    default:
+      return 22;
+  }
+}
+
+/**
  * Camera standoff. The rocket is 44 m; at ~150 m with a 38° field of view it
  * occupies roughly 40% of frame height, which is the target for the important
- * flight moments. The standoff opens up gently with altitude so the horizon
- * and atmospheric limb come into view without losing the vehicle.
+ * flight moments.
+ *
+ * The standoff still opens up with altitude to give separations room, but far
+ * less than it used to. Pulling back was buying nothing: the Earth's limb is
+ * thousands of kilometres away, so moving the camera from 150 m to 900 m
+ * changes its apparent size by nothing measurable and shrinks the vehicle from
+ * 40% of frame height to 7%. The old curve made the rocket a sliver for the
+ * entire space phase — exactly the shots it should be carrying.
  */
 function standoff(alt: number) {
-  return THREE.MathUtils.clamp(120 + Math.pow(Math.max(0, alt), 0.42) * 5.5, 120, 900);
+  return THREE.MathUtils.clamp(120 + Math.pow(Math.max(0, alt), 0.42) * 1.9, 120, 340);
 }
 
 const SHOTS: Record<Exclude<CameraId, "FREE">, Shot> = {
@@ -54,7 +126,7 @@ const SHOTS: Record<Exclude<CameraId, "FREE">, Shot> = {
       const d = standoff(altOf(e)) * 1.5;
       v.set(Math.cos(t * 0.05) * d, 40 + Math.min(altOf(e) * 0.05, 120), Math.sin(t * 0.05) * d + 40);
     },
-    look: (v) => v.set(0, 24, 0),
+    look: (v, e) => v.set(0, vehicleCentre(e) + 2, 0),
     fov: 40,
     shake: 0.35,
   },
@@ -64,7 +136,7 @@ const SHOTS: Record<Exclude<CameraId, "FREE">, Shot> = {
       const d = standoff(altOf(e)) * 0.9;
       v.set(d * 0.72 + Math.sin(t * 0.09) * 4, 26 + Math.min(altOf(e) * 0.16, 90), d * 0.66);
     },
-    look: (v) => v.set(0, 22, 0),
+    look: (v, e) => v.set(0, vehicleCentre(e), 0),
     fov: 42,
     shake: 0.9,
   },
@@ -96,7 +168,7 @@ const SHOTS: Record<Exclude<CameraId, "FREE">, Shot> = {
       const d = standoff(altOf(e)) * 1.9;
       v.set(Math.cos(t * 0.02) * d, 30 + Math.min(altOf(e) * 0.02, 220), Math.sin(t * 0.02) * d);
     },
-    look: (v) => v.set(0, 22, 0),
+    look: (v, e) => v.set(0, vehicleCentre(e), 0),
     fov: 30,
     shake: 0.35,
   },
@@ -106,6 +178,38 @@ const SHOTS: Record<Exclude<CameraId, "FREE">, Shot> = {
     fov: 64,
     shake: 0.55,
   },
+  /**
+   * Close-up detail. Tight enough that the hull, raceways, stiffener rings and
+   * nozzles actually read, drifting slowly up and down the stack while it
+   * orbits so the whole vehicle gets shown rather than one frozen crop.
+   */
+  CLOSE: {
+    pos: (v, e, t) => {
+      const a = t * 0.11;
+      v.set(Math.cos(a) * 58, closeSweep(e, t), Math.sin(a) * 58);
+    },
+    look: (v, e, t) => v.set(0, closeSweep(e, t), 0),
+    fov: 32,
+    shake: 0.75,
+  },
+  /**
+   * Separation cam: close on the joint that is letting go.
+   *
+   * At 62 m the 44 m stack just fills a 40° frame, so the whole vehicle is in
+   * shot with the separation plane centred. The director used to cover
+   * separations with TRACK — a long-range shot at nearly twice the normal
+   * standoff, the worst possible angle for the one moment worth seeing close.
+   */
+  SEP: {
+    pos: (v, e, t) => {
+      const y = separationHeight(e);
+      const a = t * 0.19;
+      v.set(Math.cos(a) * 62, y * 0.65 + 6, Math.sin(a) * 62);
+    },
+    look: (v, e) => v.set(0, separationHeight(e), 0),
+    fov: 40,
+    shake: 0.6,
+  },
   // Orbiting follow shot: the workhorse for space, framed so Earth or Mars
   // sits behind the vehicle rather than pointing into empty black.
   FOLLOW: {
@@ -114,7 +218,7 @@ const SHOTS: Record<Exclude<CameraId, "FREE">, Shot> = {
       const a = t * 0.09;
       v.set(Math.cos(a) * d, 26 + d * 0.16, Math.sin(a) * d);
     },
-    look: (v) => v.set(0, 22, 0),
+    look: (v, e) => v.set(0, vehicleCentre(e), 0),
     fov: 38,
     shake: 0.3,
   },
@@ -145,6 +249,12 @@ export function CameraRig({
   const lastBodies = useRef(0);
 
   useEffect(() => {
+    // Set once rather than as a prop, so a re-render cannot discard the user's
+    // pan. Directed shots overwrite it on handover into FREE anyway.
+    controls.current?.target.set(0, 22, 0);
+  }, []);
+
+  useEffect(() => {
     const el = gl.domElement;
     const onDouble = () => {
       if (viewStore.get().camera !== "FREE") viewStore.setCamera("FREE");
@@ -161,13 +271,35 @@ export function CameraRig({
     const t = clock.elapsedTime;
     const alt = snap.telemetry.altitude;
 
+    /* ---- orbit control state -------------------------------------------- */
+    // This component deliberately never re-renders on view changes: it reads
+    // viewStore inside the frame loop, and re-rendering would also make drei
+    // re-apply the `target` prop and throw away whatever the user had panned
+    // to. So the controls are driven imperatively here instead — passing
+    // `enabled` as a prop meant it kept whatever value it had at mount (false,
+    // since the mission opens on WIDE) and FREE orbit never actually engaged.
+    if (controls.current) {
+      const c = controls.current;
+      c.enabled = view.camera === "FREE";
+      // On the pad the camera has to stay above the ground and near the
+      // vehicle. In space there is no ground to clip into and the useful
+      // framings are much further out, so the limits open up with altitude.
+      const space = THREE.MathUtils.clamp((alt - 20_000) / 60_000, 0, 1);
+      c.maxPolarAngle = THREE.MathUtils.lerp(Math.PI * 0.495, Math.PI * 0.995, space);
+      c.maxDistance = THREE.MathUtils.lerp(6_000, 120_000, space);
+    }
+
     // Note when hardware separates so the director can hold a wider shot and
     // let the audience actually see it leave (spec §18, §19).
     if (snap.bodies.length !== lastBodies.current) {
+      const gained = snap.bodies.length > lastBodies.current;
       lastBodies.current = snap.bodies.length;
-      sepAt.current = t;
+      // Only new hardware counts. Recycling the mission empties the list and
+      // rewinds the clock, which would otherwise read as a separation and open
+      // the recycled count on the separation cam.
+      sepAt.current = gained ? snap.telemetry.missionTime : -99;
     }
-    const framingSeparation = t - sepAt.current < 3.2;
+    const framingSeparation = snap.telemetry.missionTime - sepAt.current < SEP_HOLD;
 
     /* ---- automatic direction ------------------------------------------- */
     if (view.auto && view.camera !== "FREE") {
@@ -178,13 +310,16 @@ export function CameraRig({
       else if (snap.state === "COUNTDOWN") want = snap.countdown > 4 ? "TOWER" : "ENGINE";
       // Stay on the pad through the early climb so the facility, smoke and
       // exhaust are all still in frame — this is the shot that conveys scale.
+      // A separation outranks the altitude rules wherever it happens — it is
+      // the most interesting thing in the flight and it is over in seconds.
+      else if (framingSeparation) want = "SEP";
       else if (alt < 2_500) want = "PAD";
       else if (alt < 40_000) want = "GROUND";
-      else if (framingSeparation) want = "TRACK";
       else want = "FOLLOW";
 
       // Minimum shot length so the director cannot chatter between angles.
-      if (want !== activeShot.current && t - lastCut.current > 2.0) {
+      // A separation cuts immediately; nothing else is worth missing it for.
+      if (want !== activeShot.current && (want === "SEP" || t - lastCut.current > 2.0)) {
         fromPos.copy(camera.position);
         fromLook.copy(lookAt);
         blend.current = 0;
@@ -208,10 +343,19 @@ export function CameraRig({
         wasFree.current = true;
       }
       controls.current?.update();
-      onDistance?.(camera.position.length());
+      onDistance?.(
+        controls.current ? camera.position.distanceTo(controls.current.target) : camera.position.length(),
+      );
       return;
     }
-    wasFree.current = false;
+    if (wasFree.current) {
+      // Coming back from manual control: cross-fade into the directed shot
+      // instead of snapping to wherever the director wants the camera.
+      fromPos.copy(camera.position);
+      fromLook.copy(lookAt);
+      blend.current = 0;
+      wasFree.current = false;
+    }
 
     /* ---- directed shot --------------------------------------------------- */
     const shot = SHOTS[activeShot.current as Exclude<CameraId, "FREE">] ?? SHOTS.WIDE;
@@ -244,8 +388,11 @@ export function CameraRig({
     camera.rotateZ(Math.sin(t * 71.9) * amp * 0.003);
 
     const cam = camera as THREE.PerspectiveCamera;
-    // Widen slightly while a separation is in frame so both bodies fit.
-    const fovTarget = shot.fov + (framingSeparation ? 8 : 0);
+    // Widen slightly while a separation is in frame so both bodies fit. The
+    // separation shot already tracks the spread with its standoff, so widening
+    // it as well would just push the hardware away again.
+    const fovTarget =
+      shot.fov + (framingSeparation && activeShot.current !== "SEP" ? 8 : 0);
     cam.fov += (fovTarget - cam.fov) * Math.min(1, dt * 2.2);
     cam.updateProjectionMatrix();
 
@@ -253,20 +400,19 @@ export function CameraRig({
   });
 
   return (
+    // `enabled`, `maxDistance`, `maxPolarAngle` and `target` are all driven from
+    // the frame loop above — they are intentionally not props, because drei
+    // re-applies props on every render and that would fight the user's input.
     <OrbitControls
       ref={controls}
-      enabled={viewStore.get().camera === "FREE"}
       makeDefault
       enableDamping
       dampingFactor={0.08}
       rotateSpeed={0.7}
       zoomSpeed={0.9}
       panSpeed={0.7}
-      // Keeps the camera out of the vehicle and out of the terrain shell.
+      // Keeps the camera out of the vehicle.
       minDistance={12}
-      maxDistance={6_000}
-      maxPolarAngle={Math.PI * 0.495}
-      target={[0, 22, 0]}
       mouseButtons={{
         LEFT: THREE.MOUSE.ROTATE,
         MIDDLE: THREE.MOUSE.DOLLY,

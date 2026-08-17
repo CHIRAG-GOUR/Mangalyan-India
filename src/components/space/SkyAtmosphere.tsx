@@ -1,6 +1,13 @@
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
+import {
+  LOGDEPTH_FRAG,
+  LOGDEPTH_PARS_FRAG,
+  LOGDEPTH_PARS_VERT,
+  LOGDEPTH_VERT,
+} from "./shaderChunks";
+import { MOON_DIR, R_EARTH, SUN_DIR, earthLimbAngle } from "./celestial";
 import type { SimulationEngine } from "@/sim/engine";
 
 /**
@@ -29,6 +36,8 @@ const skyFrag = /* glsl */ `
   uniform float uTime;
   uniform vec3 uSunDir;
   uniform vec3 uMoonDir;
+  uniform float uSpace;      // 0 at sea level, 1 above the atmosphere
+  uniform float uLimb;       // angular radius of the Earth from nadir, radians
 
   float hash(vec3 p) {
     p = fract(p * 0.3183099 + vec3(0.71, 0.113, 0.419));
@@ -70,6 +79,9 @@ const skyFrag = /* glsl */ `
         float ct = hash(cell + 9.9);
         vec3 col = mix(vec3(0.68, 0.78, 1.0), vec3(1.0, 0.80, 0.62), ct);
         col = mix(col, vec3(1.0), 0.35);
+        // Scintillation is the atmosphere, not the star. Above it they go hard
+        // and steady, which is one of the clearest cues that you have left.
+        twinkle = mix(twinkle, 1.0, uSpace);
         acc += col * core * twinkle / (1.0 + float(i) * 0.6);
       }
     }
@@ -80,9 +92,14 @@ const skyFrag = /* glsl */ `
     vec3 dir = normalize(vDir);
     float up = dir.y;
 
-    // 0 at sea level, 1 above the atmosphere
-    float space = clamp((uAltitude - 9000.0) / 78000.0, 0.0, 1.0);
+    float space = uSpace;
     float dens = 1.0 - space;
+
+    // The planet fills every direction within uLimb of nadir. The sky sphere is
+    // drawn with depth testing off, so the globe's geometry cannot occlude it —
+    // the horizon has to be worked out analytically here.
+    float nadirAng = acos(clamp(-dir.y, -1.0, 1.0));
+    float belowLimb = smoothstep(uLimb + 0.006, uLimb - 0.006, nadirAng);
 
     // --- night sky scattering -------------------------------------------
     // optical depth grows toward the horizon
@@ -144,6 +161,23 @@ const skyFrag = /* glsl */ `
       col = mix(col, moon * (0.55 + 0.55 * limb) * mix(1.0, 1.25, space), smoothstep(radius, radius * 0.86, ang));
     }
 
+    // --- the sun ---------------------------------------------------------
+    // Below the atmosphere it is simply not up; above it, it emerges from
+    // behind the Earth as the horizon drops away with altitude. That crossing
+    // is the orbital sunrise, and it lands at roughly parking-orbit altitude.
+    float sunVis = space * (1.0 - belowLimb);
+    if (sunVis > 0.001) {
+      float sunAng = acos(clamp(sdot, -1.0, 1.0));
+      float radius = 0.0082;
+      // Limb darkening across the disc, then two corona falloffs: a tight one
+      // for the glare core and a wide one for the scattered halo.
+      float t = clamp(sunAng / radius, 0.0, 1.0);
+      float disc = smoothstep(radius, radius * 0.93, sunAng) * (1.0 - 0.35 * t * t);
+      float corona = pow(max(0.0, sdot), 2200.0) * 2.2 + pow(max(0.0, sdot), 140.0) * 0.30;
+      vec3 sunCol = vec3(1.0, 0.965, 0.92);
+      col += sunCol * (disc * 7.5 + corona) * sunVis;
+    }
+
     // horizon terrain shelf so the ground reads dark against the sky
     if (up < 0.0 && space < 0.35) {
       float k = smoothstep(0.0, -0.03, up);
@@ -163,8 +197,10 @@ export function Sky({ engine }: { engine: SimulationEngine }) {
         uniforms: {
           uAltitude: { value: 0 },
           uTime: { value: 0 },
-          uSunDir: { value: new THREE.Vector3(-0.4, -0.25, 0.85).normalize() },
-          uMoonDir: { value: new THREE.Vector3(0.55, 0.42, -0.72).normalize() },
+          uSunDir: { value: SUN_DIR },
+          uMoonDir: { value: MOON_DIR },
+          uSpace: { value: 0 },
+          uLimb: { value: Math.PI / 2 },
         },
         side: THREE.BackSide,
         depthWrite: false,
@@ -175,8 +211,11 @@ export function Sky({ engine }: { engine: SimulationEngine }) {
   );
   const ref = useRef<THREE.Mesh>(null);
   useFrame(({ clock, camera }) => {
+    const alt = engine.snapshot().telemetry.altitude;
     mat.uniforms["uTime"]!.value = clock.elapsedTime;
-    mat.uniforms["uAltitude"]!.value = engine.snapshot().telemetry.altitude;
+    mat.uniforms["uAltitude"]!.value = alt;
+    mat.uniforms["uSpace"]!.value = THREE.MathUtils.clamp((alt - 9_000) / 78_000, 0, 1);
+    mat.uniforms["uLimb"]!.value = earthLimbAngle(alt);
     if (ref.current) ref.current.position.copy(camera.position);
   });
   return (
@@ -189,6 +228,7 @@ export function Sky({ engine }: { engine: SimulationEngine }) {
 /* ------------------------------------------------------------------ Earth */
 
 const earthVert = /* glsl */ `
+  ${LOGDEPTH_PARS_VERT}
   varying vec3 vNormal;
   varying vec3 vWorld;
   varying vec2 vUv;
@@ -198,17 +238,23 @@ const earthVert = /* glsl */ `
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorld = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
+    ${LOGDEPTH_VERT}
   }
 `;
 
 const earthFrag = /* glsl */ `
   precision highp float;
+  ${LOGDEPTH_PARS_FRAG}
   varying vec3 vNormal;
   varying vec3 vWorld;
   varying vec2 vUv;
   uniform vec3 uSunDir;
+  uniform vec3 uMoonDir;
   uniform float uTime;
   uniform vec3 uCam;
+  uniform float uFade;
+  /** 0 far away, 1 when the surface fills the frame — drives detail octaves. */
+  uniform float uNear;
 
   float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float vn(vec2 x){
@@ -219,14 +265,21 @@ const earthFrag = /* glsl */ `
   float fbm(vec2 p){ float v=0.0,a=0.5; for(int i=0;i<6;i++){ v+=vn(p)*a; p*=2.05; a*=0.5;} return v; }
 
   void main() {
+    ${LOGDEPTH_FRAG}
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uCam - vWorld);
     float sun = dot(N, uSunDir);
     float day = smoothstep(-0.12, 0.22, sun);
+    float lambert = max(0.0, sun);
+    // The moon is up over the launch site, so the night side is not black — it
+    // is dim, cold and blue, which is what gives the dark hemisphere shape.
+    float moon = max(0.0, dot(N, uMoonDir));
 
     vec2 uv = vUv * vec2(6.0, 3.0);
     float cont = fbm(uv * 1.4);
-    float land = smoothstep(0.52, 0.58, cont);
+    // Coastlines sharpen as the surface fills the frame; from far away the
+    // extra octaves would just alias into noise.
+    float land = smoothstep(0.52, 0.58 - uNear * 0.02, cont + (fbm(uv * 7.0) - 0.5) * 0.06 * uNear);
     float ice = smoothstep(0.82, 0.95, abs(vUv.y - 0.5) * 2.0);
 
     vec3 ocean = mix(vec3(0.012, 0.055, 0.14), vec3(0.03, 0.12, 0.26), fbm(uv * 3.0));
@@ -235,49 +288,99 @@ const earthFrag = /* glsl */ `
     vec3 ground = mix(green, desert, smoothstep(0.55, 0.75, fbm(uv * 2.2 + 5.0)));
     vec3 surface = mix(ocean, ground, land);
     surface = mix(surface, vec3(0.86, 0.90, 0.94), ice * 0.9);
+    // Close-range relief: terrain mottling that only resolves near the surface.
+    surface *= 1.0 + (fbm(uv * 26.0) - 0.5) * 0.45 * uNear * land;
 
-    // ocean specular sun glint
+    // ocean specular — sun glint, plus a broader, softer moon glitter path
     vec3 H = normalize(uSunDir + V);
     float spec = pow(max(0.0, dot(N, H)), 220.0) * (1.0 - land) * 1.6;
+    vec3 Hm = normalize(uMoonDir + V);
+    float moonGlint = pow(max(0.0, dot(N, Hm)), 90.0) * (1.0 - land) * 0.5;
 
-    // animated cloud deck
+    // animated cloud deck, with a second finer layer up close
     vec2 cuv = uv * 2.1 + vec2(uTime * 0.004, 0.0);
     float cl = smoothstep(0.48, 0.72, fbm(cuv)) * smoothstep(0.3, 0.6, fbm(cuv * 0.6 + 9.0));
-    vec3 lit = surface * (0.06 + 1.15 * max(0.0, sun));
-    lit += vec3(spec) * day;
-    lit = mix(lit, vec3(0.85, 0.88, 0.93) * (0.1 + 1.25 * max(0.0, sun)), cl * 0.85);
+    cl = mix(cl, cl * (0.55 + 0.9 * fbm(cuv * 5.0 + 31.0)), uNear * 0.8);
 
-    // night side: city lights along coasts/land
-    float cityMask = land * smoothstep(0.55, 0.78, fbm(uv * 9.0 + 3.7));
+    vec3 lit = surface * (0.05 + 0.95 * lambert);
+    lit += vec3(spec) * day * 0.6;
+    lit = mix(lit, vec3(0.76, 0.80, 0.87) * (0.06 + 0.92 * lambert), cl * 0.8);
+
+    // moonlight: cold, weak, and it lights the cloud tops more than the ground
     float night = 1.0 - day;
-    vec3 city = vec3(1.0, 0.72, 0.36) * cityMask * night * 0.55 * (1.0 - cl * 0.8);
+    vec3 moonlit = vec3(0.16, 0.21, 0.34) * moon * night * (0.35 + 1.5 * cl) + vec3(moonGlint) * night * 0.6;
 
-    // atmospheric limb scattering
-    float fres = pow(1.0 - max(0.0, dot(N, V)), 3.0);
-    vec3 airglow = vec3(0.22, 0.45, 0.95) * fres * (0.25 + 1.5 * max(0.0, sun));
+    // city lights along coasts/land, dimmed under cloud
+    float cityMask = land * smoothstep(0.55, 0.78, fbm(uv * 9.0 + 3.7));
+    // Up close the lights break into distinct conurbations rather than a wash.
+    cityMask *= mix(1.0, smoothstep(0.35, 0.72, fbm(uv * 34.0 + 12.0)), uNear);
+    vec3 city = vec3(1.0, 0.72, 0.36) * cityMask * night * 0.75 * (1.0 - cl * 0.8);
 
-    vec3 col = lit * day + surface * 0.012 + city + airglow;
-    gl_FragColor = vec4(col, 1.0);
+    // Limb scattering. The fresnel is narrow and tied to the sunlit side so it
+    // draws a thin blue arc on the horizon; the previous broad, sun-independent
+    // term covered the whole visible disc, which is what washed the frame out
+    // when the camera sat close to the surface.
+    float fres = pow(1.0 - max(0.0, dot(N, V)), 4.5);
+    vec3 airglow = vec3(0.20, 0.42, 0.92) * fres * (0.08 + 0.85 * lambert);
+    // Nightglow: the thin green-teal band that sits over the dark limb. It is
+    // what stops the night side from ending in a hard black edge.
+    airglow += vec3(0.06, 0.20, 0.16) * pow(1.0 - max(0.0, dot(N, V)), 7.0) * night * 0.9;
+
+    vec3 col = lit * day + moonlit + surface * 0.008 + city + airglow;
+
+    // The planet is a backdrop, not a light source. Bloom's threshold is 0.95,
+    // and anything brighter than that here smears across the vehicle. A soft
+    // knee rolls the sunlit limb off instead of letting it clip to white.
+    col -= max(vec3(0.0), col - 0.60) * 0.62;
+    col = min(col, vec3(0.90));
+
+    gl_FragColor = vec4(col, uFade);
   }
 `;
 
-const R_EARTH = 6_371_000;
+/**
+ * Altitude band over which the planet fades in. It is timed against the two
+ * things it replaces — the pad's ground plane, retired at 30 km, and the sky
+ * shader's dark terrain shelf, which fades out by 36 km — so the ground under
+ * the vehicle cross-dissolves instead of one layer popping in over another.
+ */
+const EARTH_FADE_LO = 22_000;
+const EARTH_FADE_HI = 42_000;
+
+/**
+ * Thickness of the atmosphere shell used for the limb halo. The halo is only
+ * meaningful seen from outside: with the camera inside the shell every fragment
+ * is at grazing incidence and the additive blend covers the entire frame.
+ */
+const ATMOSPHERE_H = 90_000;
+
+/**
+ * Distance at which the planet stops receding and starts shrinking instead.
+ * The camera's far plane is 40,000 km but the cruise runs out to 240,000 km, so
+ * past this the globe is drawn nearer and scaled down by the same factor —
+ * identical angular size, always inside the frustum.
+ */
+const MAX_EARTH_DIST = 12_000_000;
 
 export function Earth({ engine }: { engine: SimulationEngine }) {
   const group = useRef<THREE.Group>(null);
-  const sunDir = useMemo(() => new THREE.Vector3(-0.4, 0.32, 0.86).normalize(), []);
+  const halo = useRef<THREE.Mesh>(null);
   const mat = useMemo(
     () =>
       new THREE.ShaderMaterial({
         vertexShader: earthVert,
         fragmentShader: earthFrag,
+        transparent: true,
         uniforms: {
-          uSunDir: { value: sunDir },
+          uSunDir: { value: SUN_DIR },
+          uMoonDir: { value: MOON_DIR },
           uTime: { value: 0 },
           uCam: { value: new THREE.Vector3() },
+          uFade: { value: 0 },
+          uNear: { value: 0 },
         },
       }),
-    [sunDir],
+    [],
   );
   const haloMat = useMemo(
     () =>
@@ -286,37 +389,77 @@ export function Earth({ engine }: { engine: SimulationEngine }) {
         depthWrite: false,
         side: THREE.BackSide,
         blending: THREE.AdditiveBlending,
-        uniforms: { uSunDir: { value: sunDir }, uCam: { value: new THREE.Vector3() } },
+        uniforms: {
+          uSunDir: { value: SUN_DIR },
+          uCam: { value: new THREE.Vector3() },
+          uFade: { value: 0 },
+        },
         vertexShader: /* glsl */ `
+          ${LOGDEPTH_PARS_VERT}
           varying vec3 vN; varying vec3 vW;
-          void main(){ vN = normalize(normalMatrix * normal); vec4 wp = modelMatrix*vec4(position,1.0); vW = wp.xyz; gl_Position = projectionMatrix*viewMatrix*wp; }
+          void main(){
+            vN = normalize(normalMatrix * normal);
+            vec4 wp = modelMatrix*vec4(position,1.0); vW = wp.xyz;
+            gl_Position = projectionMatrix*viewMatrix*wp;
+            ${LOGDEPTH_VERT}
+          }
         `,
         fragmentShader: /* glsl */ `
+          ${LOGDEPTH_PARS_FRAG}
           varying vec3 vN; varying vec3 vW;
-          uniform vec3 uSunDir; uniform vec3 uCam;
+          uniform vec3 uSunDir; uniform vec3 uCam; uniform float uFade;
           void main(){
+            ${LOGDEPTH_FRAG}
             vec3 N = normalize(vN);
             vec3 V = normalize(uCam - vW);
-            float f = pow(max(0.0, 1.0 - abs(dot(N, V))), 2.6);
+            float f = pow(max(0.0, 1.0 - abs(dot(N, V))), 3.4);
             float s = max(0.0, dot(-N, uSunDir));
-            vec3 c = mix(vec3(0.14,0.34,0.85), vec3(0.55,0.72,1.0), s);
-            gl_FragColor = vec4(c * f * (0.25 + 1.4 * s), f * (0.2 + 0.8 * s));
+            vec3 c = mix(vec3(0.12,0.30,0.80), vec3(0.48,0.68,1.0), s);
+            gl_FragColor = vec4(c * f * (0.10 + 0.95 * s) * uFade, f * (0.15 + 0.85 * s) * uFade);
           }
         `,
       }),
-    [sunDir],
+    [],
   );
 
   useFrame(({ clock, camera }) => {
     const t = engine.snapshot().telemetry;
     const alt = t.altitude;
-    const visible = alt > 22_000;
+
+    const fade = THREE.MathUtils.smoothstep(alt, EARTH_FADE_LO, EARTH_FADE_HI);
+    mat.uniforms["uFade"]!.value = fade;
+
     if (group.current) {
-      group.current.visible = visible;
-      // planet centre stays below the vehicle; downrange motion rotates the globe
-      group.current.position.set(0, -R_EARTH, 0);
-      group.current.rotation.y = t.downrange / R_EARTH;
+      group.current.visible = fade > 0.001;
+      if (group.current.visible) {
+        // The vehicle is drawn at the origin and the world moves beneath it, so
+        // the planet centre has to sit one altitude further down than the pad —
+        // otherwise the surface stays pinned at the vehicle's feet and reads as
+        // a flat slab under the rocket instead of a receding globe.
+        const centre = R_EARTH + alt;
+        const k = Math.min(1, MAX_EARTH_DIST / centre);
+        // A little below the pad's ground plane, so the two do not z-fight
+        // during the few kilometres where both are drawn.
+        group.current.position.set(0, -(centre + 300) * k, 0);
+        group.current.scale.setScalar(k);
+        // Downrange motion rotates the globe beneath the flight path. About Z,
+        // not Y: the vehicle flies along +X, so the ground has to slide back
+        // along -X underneath it. Rotating about Y slid it sideways instead.
+        group.current.rotation.z = t.downrange / R_EARTH;
+      }
     }
+
+    // The halo is an outside-in effect. Below the top of the shell the camera is
+    // enclosed by it and the additive blend covers the whole frame, which is
+    // what buried the vehicle on the way up.
+    const haloFade = THREE.MathUtils.smoothstep(alt, ATMOSPHERE_H * 1.15, ATMOSPHERE_H * 2.2);
+    haloMat.uniforms["uFade"]!.value = haloFade;
+    if (halo.current) halo.current.visible = haloFade > 0.002;
+
+    // Detail octaves only pay for themselves while the surface is close enough
+    // to resolve them; at cruise distance they would alias into noise.
+    mat.uniforms["uNear"]!.value = 1 - THREE.MathUtils.smoothstep(alt, 150_000, 900_000);
+
     mat.uniforms["uTime"]!.value = clock.elapsedTime;
     (mat.uniforms["uCam"]!.value as THREE.Vector3).copy(camera.position);
     (haloMat.uniforms["uCam"]!.value as THREE.Vector3).copy(camera.position);
@@ -324,11 +467,11 @@ export function Earth({ engine }: { engine: SimulationEngine }) {
 
   return (
     <group ref={group} visible={false}>
-      <mesh material={mat}>
-        <sphereGeometry args={[R_EARTH, 160, 96]} />
+      <mesh material={mat} renderOrder={-20}>
+        <sphereGeometry args={[R_EARTH, 192, 112]} />
       </mesh>
-      <mesh material={haloMat}>
-        <sphereGeometry args={[R_EARTH * 1.022, 96, 64]} />
+      <mesh ref={halo} material={haloMat} renderOrder={-19} visible={false}>
+        <sphereGeometry args={[R_EARTH + ATMOSPHERE_H, 96, 64]} />
       </mesh>
     </group>
   );
@@ -369,6 +512,7 @@ export function HighAltitudeHaze({ engine }: { engine: SimulationEngine }) {
 
 const marsFrag = /* glsl */ `
   precision highp float;
+  ${LOGDEPTH_PARS_FRAG}
   varying vec3 vNormal;
   varying vec3 vWorld;
   varying vec2 vUv;
@@ -384,6 +528,7 @@ const marsFrag = /* glsl */ `
   float fbm(vec2 p){ float v=0.0,a=0.5; for(int i=0;i<6;i++){ v+=vn(p)*a; p*=2.07; a*=0.5;} return v; }
 
   void main() {
+    ${LOGDEPTH_FRAG}
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uCam - vWorld);
     float sun = dot(N, uSunDir);
@@ -424,18 +569,19 @@ const marsFrag = /* glsl */ `
  */
 export function Mars({ engine }: { engine: SimulationEngine }) {
   const group = useRef<THREE.Group>(null);
-  const sunDir = useMemo(() => new THREE.Vector3(0.55, 0.28, 0.79).normalize(), []);
   const mat = useMemo(
     () =>
       new THREE.ShaderMaterial({
         vertexShader: earthVert,
         fragmentShader: marsFrag,
         uniforms: {
-          uSunDir: { value: sunDir },
+          // The scene's one sun, so the terminator on Mars agrees with the light
+          // on the vehicle instead of coming from its own private direction.
+          uSunDir: { value: SUN_DIR },
           uCam: { value: new THREE.Vector3() },
         },
       }),
-    [sunDir],
+    [],
   );
 
   useFrame(({ camera, clock }) => {
@@ -449,7 +595,12 @@ export function Mars({ engine }: { engine: SimulationEngine }) {
     // Approach curve: distance closes as the journey completes, so the disc
     // grows continuously instead of appearing at full size.
     const distance = THREE.MathUtils.lerp(90_000, 900, Math.pow(p, 1.7));
-    group.current.position.set(-distance * 0.35, distance * 0.22, -distance);
+    // Mars has to sit AHEAD of the vehicle. The stack flies nose-first along
+    // +X once it has pitched over, so the old position — dominated by -X and
+    // -Z — put the destination behind the tail: the spacecraft was flying away
+    // from Mars with its engine firing straight at it. Ahead and ~28° off the
+    // nose keeps it in frame on the follow shot without sitting on the axis.
+    group.current.position.set(distance * 0.88, distance * 0.2, -distance * 0.42);
     group.current.rotation.y = clock.elapsedTime * 0.008;
     (mat.uniforms["uCam"]!.value as THREE.Vector3).copy(camera.position);
   });

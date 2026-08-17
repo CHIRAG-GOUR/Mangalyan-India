@@ -16,7 +16,9 @@ export type CameraId =
   | "GROUND"
   | "TRACK"
   | "ONBOARD"
-  | "FOLLOW";
+  | "FOLLOW"
+  | "CLOSE"
+  | "SEP";
 
 export const CAMERAS: { id: CameraId; label: string }[] = [
   { id: "FREE", label: "FREE ORBIT" },
@@ -28,6 +30,8 @@ export const CAMERAS: { id: CameraId; label: string }[] = [
   { id: "TRACK", label: "LONG RANGE TRACKER" },
   { id: "ONBOARD", label: "ONBOARD" },
   { id: "FOLLOW", label: "VEHICLE FOLLOW" },
+  { id: "CLOSE", label: "CLOSE-UP DETAIL" },
+  { id: "SEP", label: "SEPARATION CAM" },
 ];
 
 export type Quality = "HIGH" | "BALANCED";

@@ -116,6 +116,9 @@ export function Selection({ engine }: { engine: SimulationEngine }) {
       onPointerMissed={() => {
         viewStore.select(null);
         viewStore.hover(null);
+        // Otherwise a double-click on empty space focuses the last component
+        // the cursor happened to cross, which reads as the camera jumping.
+        viewStore.setFocusPoint(null);
       }}
     >
       {PICKABLES.map((p) => (

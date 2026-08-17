@@ -2,7 +2,13 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { noiseTexture } from "./textures";
-import { NOZZLES } from "./PSLV";
+import { NOZZLES, PS1_TOP, PS2_TOP, PS3_TOP } from "./PSLV";
+import {
+  LOGDEPTH_FRAG,
+  LOGDEPTH_PARS_FRAG,
+  LOGDEPTH_PARS_VERT,
+  LOGDEPTH_VERT,
+} from "./shaderChunks";
 import type { SimulationEngine } from "@/sim/engine";
 
 /**
@@ -11,6 +17,7 @@ import type { SimulationEngine } from "@/sim/engine";
  */
 
 const plumeVert = /* glsl */ `
+  ${LOGDEPTH_PARS_VERT}
   uniform float uTime;
   uniform float uPower;
   uniform float uExpand;
@@ -27,10 +34,12 @@ const plumeVert = /* glsl */ `
     p.y *= mix(0.35, 1.0, uPower);
     vRadial = length(position.xz);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+    ${LOGDEPTH_VERT}
   }
 `;
 
 const plumeFrag = /* glsl */ `
+  ${LOGDEPTH_PARS_FRAG}
   uniform float uTime;
   uniform float uPower;
   uniform float uExpand;
@@ -51,6 +60,7 @@ const plumeFrag = /* glsl */ `
   }
 
   void main() {
+    ${LOGDEPTH_FRAG}
     float t = 1.0 - vUv.y;                        // along the plume
     // scrolling turbulence, faster near the throat
     vec2 q = vec2(vUv.x * 3.0, vUv.y * 1.6 + uTime * (1.6 + 2.2 * uPower));
@@ -144,6 +154,25 @@ function NozzlePlume({
   return <mesh ref={ref} geometry={geometry} material={material} position={[x, -1.9, z]} visible={false} />;
 }
 
+/**
+ * Where the burning stage's engine plane sits, indexed by active stage (1–4).
+ *
+ * The merged exhaust column used to be pinned to y = -3 — the base of the full
+ * stack — for the entire flight. Once PS1, PS2 and PS3 have gone the remaining
+ * vehicle sits at y ≈ 33–44, so the flame was drawn about forty metres away
+ * from the spacecraft it was supposed to be coming out of. After the vehicle
+ * pitches over, that offset lies along the flight axis, which puts the flame
+ * ahead of the spacecraft with a visible gap between them.
+ */
+const STAGE_ENGINE_Y = [-3, -3, PS1_TOP, PS2_TOP, PS3_TOP];
+
+/**
+ * Upper stages are far smaller than the first stage and its six strap-ons — the
+ * PS4 is a two-engine liquid stage, not a solid booster cluster — so the column
+ * is scaled to the stage that is actually burning.
+ */
+const STAGE_PLUME_SCALE = [1, 1, 0.68, 0.46, 0.3];
+
 /** One plume per nozzle (short) plus one merged column (long). */
 export function Plume({ engine }: { engine: SimulationEngine }) {
   const coreGeo = useMemo(() => plumeGeometry(9, 0.95), []);
@@ -167,19 +196,27 @@ export function Plume({ engine }: { engine: SimulationEngine }) {
     matA.uniforms["uExpand"]!.value = s.plumeExpansion;
     matB.uniforms["uExpand"]!.value = s.plumeExpansion;
 
+    // The exhaust leaves whichever stage is currently lit, not the pad-level
+    // base of the original stack.
+    const engineY = STAGE_ENGINE_Y[s.activeStage] ?? -3;
+    const stageScale = STAGE_PLUME_SCALE[s.activeStage] ?? 1;
+
     const flicker = 0.86 + 0.14 * Math.sin(clock.elapsedTime * 37.0) * Math.sin(clock.elapsedTime * 13.7);
     if (light.current) {
-      light.current.intensity = p * 900_000 * flicker;
+      light.current.intensity = p * 900_000 * flicker * stageScale;
       light.current.color.setRGB(1, 0.55 + 0.1 * flicker, 0.24);
+      light.current.position.y = engineY;
     }
     if (light2.current) {
-      light2.current.intensity = p * 160_000 * flicker;
+      light2.current.intensity = p * 160_000 * flicker * stageScale;
+      light2.current.position.y = engineY + 9;
     }
     if (mergedRef.current) {
       mergedRef.current.visible = p > 0.02;
+      mergedRef.current.position.y = engineY;
       // merged column shortens once out of ground effect
       const near = Math.exp(-s.telemetry.altitude / 900);
-      mergedRef.current.scale.setScalar(0.55 + 0.75 * near + 0.5 * s.plumeExpansion);
+      mergedRef.current.scale.setScalar((0.55 + 0.75 * near + 0.5 * s.plumeExpansion) * stageScale);
     }
     if (groundGlow.current) {
       const near = Math.exp(-s.telemetry.altitude / 260);

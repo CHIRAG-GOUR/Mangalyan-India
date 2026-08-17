@@ -167,6 +167,18 @@ export class SimulationEngine {
   /** Live sample of the controlled trajectory. */
   private sample = sampleProfile(0);
 
+  /**
+   * Cached snapshot, rebuilt at most once per simulation step.
+   *
+   * `snapshot()` allocates a telemetry object, copies the motor list and
+   * formats a calendar date. Nearly every component in the 3D scene calls it
+   * from its own frame loop — and several of them are instanced a dozen times
+   * over (one per detached body, one per selection proxy) — so this was running
+   * forty-odd times a frame, `toLocaleDateString` and all. Everything within a
+   * frame wants the same answer anyway.
+   */
+  private cachedSnapshot: SimSnapshot | null = null;
+
   private plume = 0;
   private padSmoke = 0;
   private delugeFlow = 0;
@@ -211,6 +223,7 @@ export class SimulationEngine {
   }
 
   private notify() {
+    this.cachedSnapshot = null;
     this.listeners.forEach((l) => l());
   }
 
@@ -511,6 +524,8 @@ export class SimulationEngine {
     const active = counting || (this.plume > 0.05 && this.sample.altitude < 900);
     const target = active ? 1 : 0;
     this.delugeFlow += (target - this.delugeFlow) * Math.min(1, dt * (target > this.delugeFlow ? 1.6 : 0.5));
+    // Deluge flow is part of the snapshot, and this runs outside update().
+    this.cachedSnapshot = null;
   }
 
   /* ---------------------------------------------------------------- masses */
@@ -537,6 +552,8 @@ export class SimulationEngine {
   /* -------------------------------------------------------------- snapshot */
 
   snapshot(): SimSnapshot {
+    if (this.cachedSnapshot) return this.cachedSnapshot;
+
     const s = this.sample;
     const t = this.clock.elapsed;
     const atm = atmosphere(s.altitude);
@@ -551,7 +568,7 @@ export class SimulationEngine {
 
     const horizontal = Math.sqrt(Math.max(0, s.velocity ** 2 - s.verticalSpeed ** 2));
 
-    return {
+    this.cachedSnapshot = {
       state: this.state,
       countdown: Math.max(0, IGNITION_T - t),
       holdDown: this.holdDown,
@@ -605,6 +622,7 @@ export class SimulationEngine {
       abortReason: this.abortReason,
       missionSuccess: this.state === "MARS_ORBIT" || this.state === "MISSION_COMPLETE",
     };
+    return this.cachedSnapshot;
   }
 }
 
