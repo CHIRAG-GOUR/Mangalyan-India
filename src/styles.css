@@ -249,3 +249,66 @@ body {
     animation: none;
   }
 }
+
+/* ============================================================
+   SCROLLBARS
+
+   The HUD is a dark instrument console, and the platform default is an opaque
+   white slab with arrow buttons at each end — it reads as browser chrome
+   sitting on top of the interface rather than part of it. These are built from
+   the same palette as everything else: a recessed track with a hairline edge,
+   a square steel thumb inset from the rails, lifting to instrument cyan under
+   the cursor. Roughly a dozen panels scroll (telemetry, assembly, departments,
+   the event log, both HUD columns), so this is set globally.
+   ============================================================ */
+
+* {
+  /* Firefox, which has no ::-webkit pseudo-elements. */
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--hud-line) 80%, transparent) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: color-mix(in oklch, var(--hud-panel) 55%, transparent);
+  border-left: 1px solid color-mix(in oklch, var(--hud-line) 30%, transparent);
+}
+
+/* Horizontal tracks are seated from the top edge instead. */
+::-webkit-scrollbar-track:horizontal {
+  border-left: 0;
+  border-top: 1px solid color-mix(in oklch, var(--hud-line) 30%, transparent);
+}
+
+::-webkit-scrollbar-thumb {
+  /* A transparent border plus content-box clipping insets the thumb inside the
+     track, so it reads as a slider in a channel rather than a filled bar. */
+  background-color: color-mix(in oklch, var(--hud-line) 78%, transparent);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklch, var(--hud-accent) 62%, transparent);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--hud-accent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* The stepper arrows are the most obviously non-native part of the default
+   control; nothing else in this interface has them. */
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
