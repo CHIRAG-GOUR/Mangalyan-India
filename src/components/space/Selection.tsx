@@ -10,6 +10,7 @@ import {
   PS2_TOP,
   PS3_TOP,
   PS4_TOP,
+  SPACECRAFT_Y,
   STRAP_ON_ANGLES,
   STRAP_ON_BASE,
   STRAP_ON_LEN,
@@ -42,7 +43,9 @@ const PICKABLES: Pickable[] = [
   { id: "PS3", position: [0, (PS2_TOP + PS3_TOP) / 2, 0], radius: 1.0, height: PS3_TOP - PS2_TOP },
   { id: "PS4", position: [0, (PS3_TOP + PS4_TOP) / 2, 0], radius: CORE_R, height: PS4_TOP - PS3_TOP },
   { id: "BAY", position: [0, PS4_TOP + 0.6, 0], radius: CORE_R, height: 1.2 },
-  { id: "SPACECRAFT", position: [0, PS4_TOP + 2.1, 0], radius: 1.0, height: 1.4 },
+  // Covers the bus and the high-gain antenna above it. Derived from the mesh's
+  // own mount height rather than a second independent literal.
+  { id: "SPACECRAFT", position: [0, SPACECRAFT_Y + 0.15, 0], radius: 1.0, height: 1.7 },
   // The fairing encloses PS4 and the spacecraft, running from NOSE_TOP down by
   // its own 8.3 m length — the pick volume has to match the shell that is
   // actually drawn, or clicks land on whatever is inside it.

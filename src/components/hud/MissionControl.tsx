@@ -11,7 +11,6 @@ import {
   type Department,
   type DepartmentId,
 } from "@/sim/checks";
-import { WeatherModel, type WeatherState } from "@/sim/weather";
 import { COMPONENTS, componentById } from "@/sim/vehicle/stack";
 import { fig, PSLV_XL, SPACECRAFT } from "@/sim/vehicle/pslv";
 import { MISSION_FACTS, PAYLOAD_INSTRUMENTS, HISTORICAL_TIMELINE } from "@/data/mangalyaan";
@@ -247,8 +246,10 @@ export function MissionControl({ engine }: { engine: SimulationEngine }) {
   const [s, setS] = useState<SimSnapshot>(() => engine.snapshot());
   const view = useView();
 
-  const weatherModel = useMemo(() => new WeatherModel(), []);
-  const [weather, setWeather] = useState<WeatherState>(() => weatherModel.state());
+  // Weather comes from the engine so the HUD and the 3D scene read the same
+  // sky. It used to be owned here, which meant the panel could report 70% cloud
+  // cover over a scene rendering a fixed deck.
+  const weather = s.weather;
   const [departments, setDepartments] = useState<Department[]>(initialDepartments);
   const lastEventCount = useRef(0);
   const peaks = useRef<MissionPeaks>({
@@ -277,12 +278,10 @@ export function MissionControl({ engine }: { engine: SimulationEngine }) {
       p.maxAcceleration = Math.max(p.maxAcceleration, Math.abs(snap.telemetry.acceleration));
       p.separations = Math.max(p.separations, snap.bodies.length);
       if (snap.state === "ASSEMBLY") p.launchMass = snap.telemetry.mass;
-      weatherModel.update(0.066);
-      setWeather(weatherModel.state());
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [engine, weatherModel]);
+  }, [engine]);
 
   // A configuration change invalidates approvals already granted — otherwise
   // a commander could approve a good vehicle and then remove a stage.

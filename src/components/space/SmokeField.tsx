@@ -160,6 +160,15 @@ export function SmokeField({ engine, count = 3400, mode = 0 }: SmokeProps) {
     const intensity = mode === 0 ? s.padSmoke : Math.min(1, s.delugeFlow * (0.25 + s.plume));
     u["uIntensity"]!.value = intensity;
     u["uLightPower"]!.value = s.plume * Math.exp(-s.telemetry.altitude / 700);
+    // The pad smoke drifts on the reported wind, not a hard-coded vector. The
+    // weather panel gives a speed and a bearing and the launch poll gates on
+    // them, so a 12 m/s cross-wind should visibly lay the plume over.
+    const bearing = (s.weather.windDirection * Math.PI) / 180;
+    (u["uWind"]!.value as THREE.Vector3).set(
+      Math.cos(bearing) * s.weather.windSpeed * 0.5,
+      0,
+      Math.sin(bearing) * s.weather.windSpeed * 0.5,
+    );
     if (ref.current) ref.current.visible = intensity > 0.005;
   });
 

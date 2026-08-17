@@ -208,6 +208,7 @@ const cloudFrag = /* glsl */ `
   uniform float uTime;
   uniform float uScale;
   uniform float uCover;
+  uniform vec2 uWind;
   uniform vec3 uTint;
   uniform float uFromAbove;
   varying vec3 vWorld;
@@ -217,7 +218,7 @@ const cloudFrag = /* glsl */ `
 
   void main() {
     ${LOGDEPTH_FRAG}
-    vec2 q = (vec2(vWorld.x + uDownrange, vWorld.z) + vec2(uTime * 9.0, 0.0)) * uScale;
+    vec2 q = (vec2(vWorld.x + uDownrange, vWorld.z) + uWind * uTime) * uScale;
 
     float base = fbm(q);
     float detail = fbm(q * 3.7 + 17.0);
@@ -329,6 +330,7 @@ function CloudDeck({
           uTime: { value: 0 },
           uScale: { value: scale },
           uCover: { value: cover },
+          uWind: { value: new THREE.Vector2(1, 0) },
           uTint: { value: new THREE.Color(tint) },
           uFromAbove: { value: 0 },
         },
@@ -345,6 +347,19 @@ function CloudDeck({
     const fade = pass * (1 - THREE.MathUtils.smoothstep(alt, 26_000, 46_000));
     mat.uniforms["uFade"]!.value = fade;
     mat.uniforms["uDownrange"]!.value = s.telemetry.downrange;
+    // Density follows the reported cloud cover, which is the same number the
+    // weather panel prints and the launch poll gates on. A lower threshold
+    // means more of the noise field clears it, so more cloud.
+    mat.uniforms["uCover"]!.value = THREE.MathUtils.lerp(
+      cover + 0.22,
+      cover - 0.2,
+      THREE.MathUtils.clamp(s.weather.cloudCover / 100, 0, 1),
+    );
+    // Decks drift downwind rather than always along +X.
+    const wind = (s.weather.windDirection * Math.PI) / 180;
+    mat.uniforms["uWind"]!.value.set(Math.cos(wind), Math.sin(wind)).multiplyScalar(
+      s.weather.windSpeed,
+    );
     mat.uniforms["uTime"]!.value = clock.elapsedTime;
     mat.uniforms["uFromAbove"]!.value = THREE.MathUtils.smoothstep(alt, altitude - 400, altitude + 900);
     (mat.uniforms["uCam"]!.value as THREE.Vector3).copy(camera.position);

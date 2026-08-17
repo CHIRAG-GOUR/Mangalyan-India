@@ -37,6 +37,7 @@ import { G0, orbitalElements, twr, type OrbitalElements } from "./models/orbit";
 import { integrateBody, separate, updateRanges, type DetachedBody, type SeparationSpec } from "./models/bodies";
 import { historicalDate, keyframesBetween, sampleProfile, type Keyframe } from "./profile";
 import { PS1, PS2, PS3, PSOM_XL, PSLV_XL } from "./vehicle/pslv";
+import { WeatherModel, type WeatherState } from "./weather";
 import { AIR_LIT, COMPONENTS, GROUND_LIT, VehicleStack, type StrapOnId } from "./vehicle/stack";
 
 /** Flat mass lookup, built once. */
@@ -131,6 +132,13 @@ export interface SimSnapshot {
   telemetry: Telemetry;
   motors: MotorState[];
   bodies: DetachedBody[];
+  /**
+   * Launch weather. Owned here rather than by the HUD so the 3D scene sees the
+   * same numbers: the panel used to report a cloud cover percentage, and gate
+   * the launch on it, while the sky showed a fixed deck and the smoke drifted
+   * on a hard-coded wind.
+   */
+  weather: WeatherState;
   events: MissionEvent[];
   plume: number;
   plumeExpansion: number;
@@ -154,6 +162,7 @@ const EARTH_MARS_DISTANCE = 2.25e11;
 export class SimulationEngine {
   readonly stack = new VehicleStack();
   readonly clock = new MissionClock();
+  readonly weather = new WeatherModel();
 
   state: MissionState = "ASSEMBLY";
 
@@ -317,10 +326,11 @@ export class SimulationEngine {
     const gated = phaseSpec(this.state)?.awaitsCommander ?? false;
     this.clock.setGated(gated);
 
-    // Detached hardware keeps falling even while the commander deliberates —
-    // freezing it mid-air would look broken. It uses real time, not mission
-    // time, so it never affects the 120 s budget.
-    this.stepBodies(Math.min(dtReal, 0.1));
+    // Weather runs on real time — it evolves while the commander deliberates at
+    // a gate, and it is not part of the 120 s budget. It was previously stepped
+    // by the HUD's 15 Hz poll with a hard-coded dt, so it drifted at whatever
+    // rate that loop happened to run at.
+    this.weather.update(Math.min(dtReal, 0.1));
 
     if (gated || this.clock.paused || !IN_FLIGHT.includes(this.state)) {
       this.stepEffects(Math.min(dtReal, 0.1));
@@ -328,6 +338,7 @@ export class SimulationEngine {
       return;
     }
 
+    const previousFlight = this.sample.flightTime;
     const previous = this.clock.elapsed;
     this.clock.advance(dtReal);
     const now = this.clock.elapsed;
@@ -348,6 +359,9 @@ export class SimulationEngine {
 
     this.sample = sampleProfile(this.clock.elapsed);
     this.holdDown = this.clock.elapsed < IGNITION_T + 1.4;
+    // Separated hardware is integrated on the vehicle's own flight clock, so it
+    // and the stack share one notion of elapsed time.
+    this.stepBodies(this.sample.flightTime - previousFlight);
     this.stepMotors();
     this.stepEffects(Math.min(dtReal, 0.1));
     this.notify();
@@ -427,16 +441,23 @@ export class SimulationEngine {
 
   private pushBody(spec: SeparationSpec) {
     const s = this.sample;
+    /*
+     * Split the vehicle's speed into components that actually add back up to
+     * it. This used to take the horizontal component as cos(pitch) * velocity
+     * and the vertical as verticalSpeed — two unrelated quantities — so the
+     * body was born with the wrong speed entirely: 1052 m/s against a vehicle
+     * doing 1781 m/s at strap-on separation. Every piece of separated hardware
+     * was launched 730 m/s slower than the stack it left and shot backwards out
+     * of frame, which is why no camera framing could hold it.
+     *
+     * The same decomposition is used for the orbital elements readout.
+     */
+    const vv = Math.max(-s.velocity, Math.min(s.velocity, s.verticalSpeed));
+    const vh = Math.sqrt(Math.max(0, s.velocity * s.velocity - vv * vv));
     this.bodies.push(
       separate(
         spec,
-        {
-          x: s.downrange,
-          y: s.altitude,
-          vx: Math.cos(s.pitch) * s.velocity,
-          vy: s.verticalSpeed,
-          pitch: s.pitch,
-        },
+        { x: s.downrange, y: s.altitude, vx: vh, vy: vv, pitch: s.pitch },
         this.clock.elapsed,
       ),
     );
@@ -446,12 +467,25 @@ export class SimulationEngine {
    * Detached hardware gets real ballistic physics — it is cheap, and tumbling
    * debris following its own trajectory is what makes staging read correctly.
    */
-  private stepBodies(dt: number) {
-    if (this.bodies.length === 0) return;
-    // Separated hardware falls on the compressed timeline too, otherwise it
-    // would hang in frame for the entire ascent.
-    const scaled = dt * 8;
-    for (const b of this.bodies) integrateBody(b, scaled);
+  /**
+   * @param dtFlight seconds of the vehicle's flight time elapsed this step.
+   *
+   * Debris has to advance on the same clock as the vehicle. This used to run at
+   * a fixed 8x real time while the vehicle's own flight clock ran at anything
+   * from 0.8x to 9.8x depending on where the profile was between keyframes —
+   * and smoothstep easing drives that rate towards zero AT every keyframe,
+   * which is exactly when separations fire. So each piece integrated well over a
+   * second of trajectory while the stack barely moved, and shot backwards out
+   * of frame at an apparent 700 m/s. Sharing the clock leaves only the real
+   * relative motion: the separation impulse, plus the stack accelerating away
+   * under thrust.
+   */
+  private stepBodies(dtFlight: number) {
+    if (this.bodies.length === 0 || dtFlight <= 0) return;
+    // A long frame (tab restored, breakpoint) must not take one enormous Euler
+    // step; cap it rather than integrating a minute of trajectory at once.
+    const dt = Math.min(dtFlight, 2);
+    for (const b of this.bodies) integrateBody(b, dt);
     updateRanges(this.bodies, this.sample.downrange, this.sample.altitude);
   }
 
@@ -609,6 +643,7 @@ export class SimulationEngine {
       },
       motors: [...this.motors.values()],
       bodies: this.bodies,
+      weather: this.weather.state(),
       events: this.events,
       plume: this.plume,
       plumeExpansion: this.plumeExpansion,

@@ -63,6 +63,16 @@ const FAIRING_CONE = 4.1;
 export const FAIRING_LEN = FAIRING_BARREL + FAIRING_CONE;
 
 /**
+ * Height of the spacecraft bus centre. Exported so the selection proxy is
+ * derived from the same number as the mesh — they were two independent literals
+ * and drifted 0.48 m apart the moment the payload was repositioned to fit
+ * inside the ogive.
+ */
+export const SPACECRAFT_Y = PS4_TOP + 1.62;
+/** Bus edge length. */
+export const SPACECRAFT_SIZE = 0.9;
+
+/**
  * Ogive heat shield profile — PSLV's payload fairing.
  *
  * Von Kármán (LV-Haack) contour. Near the base the radius falls off as t^0.75,
@@ -444,9 +454,9 @@ function UpperAssembly({ engine }: { engine: SimulationEngine }) {
         shell is already closing in — so everything here is sized against the
         fairing radius at its own height rather than against the 3.2 m barrel.
       */}
-      <group position={[0, len + 1.62, 0]}>
+      <group position={[0, SPACECRAFT_Y - PS3_TOP, 0]}>
         <mesh castShadow>
-          <boxGeometry args={[0.9, 0.9, 0.9]} />
+          <boxGeometry args={[SPACECRAFT_SIZE, SPACECRAFT_SIZE, SPACECRAFT_SIZE]} />
           <meshStandardMaterial color="#c9a227" metalness={0.85} roughness={0.35} />
         </mesh>
         {[-1, 1].map((s, i) => (

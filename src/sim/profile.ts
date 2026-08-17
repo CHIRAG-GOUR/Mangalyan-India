@@ -148,6 +148,20 @@ function raw(t: number) {
 /**
  * Samples the profile, deriving rates by finite difference so vertical speed
  * and acceleration always agree with the altitude and velocity curves.
+ *
+ * The rates are per second of FLIGHT time, not per second of the compressed
+ * demonstration clock — they sit next to `velocity` in the telemetry, which is
+ * the vehicle's real speed, so they have to be on the same clock. Dividing by
+ * the demonstration clock overstated them by the compression factor: it read
+ * 5,333 m/s of climb rate and 21 g through max-Q.
+ *
+ * It also fixes a worse artefact. Each segment is independently smoothstepped,
+ * and smoothstep's derivative is zero at both ends, so differentiating against
+ * the demonstration clock drove every rate to zero at every keyframe — the
+ * climb rate and g-force readouts collapsed more than twenty times during the
+ * flight. Dividing two quantities that share that easing cancels it exactly:
+ * both differences carry the same smoothstep factor, so the ratio is the
+ * segment's true slope regardless of where in the segment it is sampled.
  */
 export function sampleProfile(t: number): ProfileSample {
   const h = 0.05;
@@ -155,10 +169,13 @@ export function sampleProfile(t: number): ProfileSample {
   const before = raw(t - h);
   const after = raw(t + h);
 
+  const dFlight = after.flightTime - before.flightTime;
+  const perFlightSecond = (delta: number) => (dFlight > 1e-6 ? delta / dFlight : 0);
+
   return {
     ...now,
-    verticalSpeed: (after.altitude - before.altitude) / (2 * h),
-    acceleration: (after.velocity - before.velocity) / (2 * h),
+    verticalSpeed: perFlightSecond(after.altitude - before.altitude),
+    acceleration: perFlightSecond(after.velocity - before.velocity),
   };
 }
 
