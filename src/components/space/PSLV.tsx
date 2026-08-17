@@ -56,24 +56,60 @@ function bellGeometry(rThroat: number, rExit: number, len: number, segs = 24) {
   return new THREE.LatheGeometry(pts, 36);
 }
 
-/** Ogive heat shield profile — PSLV's payload fairing. */
-function shieldGeometry() {
+export const FAIRING_R = 1.6;
+const FAIRING_BARREL = 4.2;
+const FAIRING_CONE = 4.1;
+/** Published PSLV heat shield length, 8.3 m. */
+export const FAIRING_LEN = FAIRING_BARREL + FAIRING_CONE;
+
+/**
+ * Ogive heat shield profile — PSLV's payload fairing.
+ *
+ * Von Kármán (LV-Haack) contour. Near the base the radius falls off as t^0.75,
+ * so uniform sampling wastes points on the straight part of the nose and puts a
+ * visible shoulder right where the ogive leaves the barrel — the first step
+ * used to drop the radius by 9% in one segment. Sampling as (i/segs)^1.8
+ * clusters the points where the curve actually turns, and the profile now
+ * starts at exactly the barrel radius so the join is continuous.
+ */
+export function shieldProfile() {
   const pts: THREE.Vector2[] = [];
-  const rBase = 1.6;
-  const cylinder = 4.2;
-  const cone = 4.1;
-  const segs = 34;
-  // Straight barrel section.
-  pts.push(new THREE.Vector2(rBase, 0));
-  pts.push(new THREE.Vector2(rBase, cylinder));
-  // Ogive nose.
+  const segs = 72;
+  pts.push(new THREE.Vector2(FAIRING_R, 0));
+  pts.push(new THREE.Vector2(FAIRING_R, FAIRING_BARREL));
   for (let i = 1; i <= segs; i++) {
-    const t = i / segs;
-    const theta = Math.acos(1 - 2 * t);
-    const y = Math.sqrt((theta - Math.sin(2 * theta) / 2) / Math.PI);
-    pts.push(new THREE.Vector2(Math.max(0.02, rBase * (1 - y)), cylinder + t * cone));
+    const t = Math.pow(i / segs, 1.8);
+    const theta = Math.acos(THREE.MathUtils.clamp(1 - 2 * t, -1, 1));
+    const y = Math.sqrt(Math.max(0, (theta - Math.sin(2 * theta) / 2) / Math.PI));
+    // 4 mm at the apex: small enough to read as a point at any zoom the camera
+    // can reach, large enough to avoid degenerate lathe triangles at the tip.
+    pts.push(
+      new THREE.Vector2(
+        Math.max(0.004, FAIRING_R * (1 - y)),
+        FAIRING_BARREL + t * FAIRING_CONE,
+      ),
+    );
   }
-  return new THREE.LatheGeometry(pts, 56);
+  return pts;
+}
+
+function shieldGeometry() {
+  return new THREE.LatheGeometry(shieldProfile(), 72);
+}
+
+/**
+ * Raised seam where the two fairing halves meet, following the ogive all the
+ * way to the apex.
+ *
+ * This was a single flat plate 3.24 m deep spanning y = 0..8 — sized for the
+ * 3.2 m barrel, but the ogive has tapered to a 3 cm radius by y = 8, so the
+ * plate stood proud of the cone and cut the nose off with a blunt angled face.
+ */
+function shieldSeamGeometry(sign: number) {
+  const path = shieldProfile().map(
+    (p) => new THREE.Vector3(0, p.y, sign * (p.x + 0.012)),
+  );
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path), 96, 0.03, 6, false);
 }
 
 /* ------------------------------------------------------------- sub-assemblies */
@@ -326,15 +362,37 @@ function ThirdStage({ engine }: { engine: SimulationEngine }) {
 function UpperAssembly({ engine }: { engine: SimulationEngine }) {
   const shieldRef = useRef<THREE.Group>(null);
   const glow = useRef<THREE.MeshBasicMaterial>(null);
+  const wings = useRef<(THREE.Group | null)[]>([]);
+  const deploy = useRef(0);
   const shield = useMemo(() => shieldGeometry(), []);
+  const seams = useMemo(() => [shieldSeamGeometry(1), shieldSeamGeometry(-1)], []);
   const metal = engineMetal();
   const len = PS4_TOP - PS3_TOP;
 
-  useFrame(() => {
+  useFrame((_, dt) => {
     const snap = engine.snapshot();
-    if (shieldRef.current) shieldRef.current.visible = engine.stack.has("SHIELD");
+    const shielded = engine.stack.has("SHIELD");
+    if (shieldRef.current) shieldRef.current.visible = shielded;
     const ps4 = snap.motors.find((m) => m.id === "PS4");
     if (glow.current && ps4) glow.current.opacity = ps4.ignition * 0.8;
+
+    // Solar wings stay folded against the bus until the fairing is gone. They
+    // were drawn permanently deployed, spanning 4.3 m inside a 3.2 m shell —
+    // so they stuck straight through the heat shield for the whole ascent.
+    deploy.current = THREE.MathUtils.clamp(
+      deploy.current + (shielded ? -dt : dt) * 0.45,
+      0,
+      1,
+    );
+    const k = deploy.current * deploy.current * (3 - 2 * deploy.current);
+    wings.current.forEach((g, i) => {
+      if (!g) return;
+      g.rotation.z = (i === 0 ? -1 : 1) * (Math.PI / 2) * (1 - k);
+      // A real array is several panels that concertina; stowed, it is a short
+      // thick stack against the bus, not a full-span wing folded upright — the
+      // full span does not fit inside the ogive at this height.
+      g.scale.x = THREE.MathUtils.lerp(0.42, 1, k);
+    });
   });
 
   return (
@@ -358,40 +416,79 @@ function UpperAssembly({ engine }: { engine: SimulationEngine }) {
         <meshBasicMaterial ref={glow} color="#8fd0ff" transparent opacity={0} side={THREE.DoubleSide} />
       </mesh>
 
-      {/* equipment bay */}
-      <mesh position={[0, len + 0.6, 0]} castShadow>
-        <cylinderGeometry args={[CORE_R, CORE_R, 1.2, 48]} />
+      {/* equipment bay — kept inside the fairing's cylindrical section */}
+      <mesh position={[0, len + 0.3, 0]} castShadow>
+        <cylinderGeometry args={[CORE_R, CORE_R, 0.6, 48]} />
         <meshStandardMaterial color="#b9bec5" metalness={0.7} roughness={0.42} />
       </mesh>
+      {/*
+        Payload adapter. The bay used to run 1.2 m straight up at full stage
+        diameter, which carried a 1.4 m radius into the ogive where the shell
+        has closed to 1.13 m. Real vehicles taper from the stage interface down
+        to the spacecraft's, which is both correct and what makes it fit.
+      */}
+      <mesh position={[0, len + 0.885, 0]} castShadow>
+        <cylinderGeometry args={[0.5, CORE_R, 0.57, 48, 1, true]} />
+        <meshStandardMaterial
+          color="#aab0b8"
+          metalness={0.75}
+          roughness={0.45}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
 
-      {/* Mangalyaan spacecraft: bus, solar wings, high-gain antenna */}
-      <group position={[0, len + 2.1, 0]}>
+      {/*
+        Mangalyaan: bus, solar wings, high-gain antenna.
+
+        Sits just above the equipment bay, which puts it in the ogive where the
+        shell is already closing in — so everything here is sized against the
+        fairing radius at its own height rather than against the 3.2 m barrel.
+      */}
+      <group position={[0, len + 1.62, 0]}>
         <mesh castShadow>
-          <boxGeometry args={[1.0, 1.0, 1.0]} />
+          <boxGeometry args={[0.9, 0.9, 0.9]} />
           <meshStandardMaterial color="#c9a227" metalness={0.85} roughness={0.35} />
         </mesh>
-        {[-1, 1].map((s) => (
-          <mesh key={s} position={[s * 1.35, 0, 0]} castShadow>
-            <boxGeometry args={[1.6, 0.03, 0.9]} />
-            <meshStandardMaterial color="#1b2f57" metalness={0.5} roughness={0.35} />
-          </mesh>
+        {[-1, 1].map((s, i) => (
+          // Hinged at the edge of the bus. Stowed, the array is a folded stack
+          // held flat against the bus; deployed, it swings out to full span.
+          <group
+            key={s}
+            ref={(g) => {
+              wings.current[i] = g;
+            }}
+            position={[s * 0.42, 0, 0]}
+          >
+            <mesh position={[s * 0.8, 0, 0]} castShadow>
+              <boxGeometry args={[1.6, 0.03, 0.7]} />
+              <meshStandardMaterial color="#1b2f57" metalness={0.5} roughness={0.35} />
+            </mesh>
+          </group>
         ))}
-        <mesh position={[0, 0.75, 0]} rotation={[Math.PI, 0, 0]}>
-          <sphereGeometry args={[0.42, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2.6]} />
+        <mesh position={[0, 0.72, 0]} rotation={[Math.PI, 0, 0]}>
+          <sphereGeometry args={[0.4, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2.6]} />
           <meshStandardMaterial color="#d8dbe0" metalness={0.6} roughness={0.4} side={THREE.DoubleSide} />
         </mesh>
       </group>
 
-      {/* heat shield — hidden the moment the simulation jettisons it */}
-      <group ref={shieldRef} position={[0, len, 0]}>
+      {/*
+        Heat shield — hidden the moment the simulation jettisons it.
+
+        Seated so its apex lands on NOSE_TOP. It used to sit on top of PS4,
+        which put the 8.3 m shield's tip at 47.98 m on a vehicle declared
+        44.4 m tall — 3.6 m of overshoot, and it left PS4 outside the fairing
+        when the real shield encloses it.
+      */}
+      <group ref={shieldRef} position={[0, NOSE_TOP - PS3_TOP - FAIRING_LEN, 0]}>
         <mesh geometry={shield} castShadow>
           <meshStandardMaterial color="#eef0f2" metalness={0.3} roughness={0.5} side={THREE.DoubleSide} />
         </mesh>
-        {/* longitudinal split line between the two halves */}
-        <mesh position={[0, 4, 0]}>
-          <boxGeometry args={[0.03, 8, 3.24]} />
-          <meshStandardMaterial color="#7b8188" metalness={0.8} roughness={0.5} />
-        </mesh>
+        {/* longitudinal split line, hugging the contour on both sides */}
+        {seams.map((g, i) => (
+          <mesh key={i} geometry={g} castShadow>
+            <meshStandardMaterial color="#7b8188" metalness={0.8} roughness={0.5} />
+          </mesh>
+        ))}
       </group>
     </group>
   );

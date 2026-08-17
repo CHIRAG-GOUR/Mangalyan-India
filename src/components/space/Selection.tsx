@@ -3,6 +3,8 @@ import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import {
   CORE_R,
+  FAIRING_LEN,
+  FAIRING_R,
   NOSE_TOP,
   PS1_TOP,
   PS2_TOP,
@@ -41,7 +43,15 @@ const PICKABLES: Pickable[] = [
   { id: "PS4", position: [0, (PS3_TOP + PS4_TOP) / 2, 0], radius: CORE_R, height: PS4_TOP - PS3_TOP },
   { id: "BAY", position: [0, PS4_TOP + 0.6, 0], radius: CORE_R, height: 1.2 },
   { id: "SPACECRAFT", position: [0, PS4_TOP + 2.1, 0], radius: 1.0, height: 1.4 },
-  { id: "SHIELD", position: [0, PS4_TOP + 4.2, 0], radius: 1.6, height: NOSE_TOP - PS4_TOP },
+  // The fairing encloses PS4 and the spacecraft, running from NOSE_TOP down by
+  // its own 8.3 m length — the pick volume has to match the shell that is
+  // actually drawn, or clicks land on whatever is inside it.
+  {
+    id: "SHIELD",
+    position: [0, NOSE_TOP - FAIRING_LEN / 2, 0],
+    radius: FAIRING_R,
+    height: FAIRING_LEN,
+  },
   ...STRAP_ON_ANGLES.map((a, i) => ({
     id: `SOM${i + 1}`,
     position: [

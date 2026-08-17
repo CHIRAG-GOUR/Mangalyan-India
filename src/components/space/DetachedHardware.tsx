@@ -2,7 +2,7 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import { engineMetal } from "./textures";
-import { CORE_R, STRAP_ON_LEN, STRAP_ON_R } from "./PSLV";
+import { CORE_R, STRAP_ON_LEN, STRAP_ON_R, shieldProfile } from "./PSLV";
 import type { SimulationEngine } from "@/sim/engine";
 
 /**
@@ -27,29 +27,17 @@ const RETRO_BURN = 0.85;
 const FLASH_TIME = 0.34;
 
 /**
- * Heat shield half.
+ * Heat shield half: the real fairing contour swept through π, centred on its
+ * own length so it tumbles about its middle rather than its base.
  *
- * The fairing is a 3.2 m ogive, so a half-shell of it is a lathe of the ogive
- * profile swept through π — not a plain half-cylinder, which read as a piece of
- * pipe rather than the nose of the vehicle.
+ * Shares the profile with the attached fairing, so the jettisoned halves are
+ * the same shape as the nose they came off — not a piece of pipe.
  */
 function shieldHalfGeometry() {
-  const pts: THREE.Vector2[] = [];
-  const rBase = 1.6;
-  const cylinder = 4.2;
-  const cone = 4.1;
-  const segs = 26;
-  pts.push(new THREE.Vector2(rBase, -cylinder / 2 - cone / 2));
-  pts.push(new THREE.Vector2(rBase, cylinder - cylinder / 2 - cone / 2));
-  for (let i = 1; i <= segs; i++) {
-    const t = i / segs;
-    const theta = Math.acos(1 - 2 * t);
-    const y = Math.sqrt((theta - Math.sin(2 * theta) / 2) / Math.PI);
-    pts.push(
-      new THREE.Vector2(Math.max(0.02, rBase * (1 - y)), cylinder + t * cone - cylinder / 2 - cone / 2),
-    );
-  }
-  return new THREE.LatheGeometry(pts, 28, 0, Math.PI);
+  const profile = shieldProfile();
+  const half = profile[profile.length - 1]!.y / 2;
+  const pts = profile.map((p) => new THREE.Vector2(p.x, p.y - half));
+  return new THREE.LatheGeometry(pts, 36, 0, Math.PI);
 }
 
 /** Lathe bell for the spent stage's engine. */
