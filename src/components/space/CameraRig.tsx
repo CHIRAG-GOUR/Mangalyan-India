@@ -49,27 +49,64 @@ function closeSweep(e: SimulationEngine, t: number) {
   return vehicleCentre(e) - 12 + 24 * (0.5 + 0.5 * Math.sin(t * 0.045));
 }
 
-/** Height on the stack of the joint that just let go, for aiming the shot. */
-function separationHeight(e: SimulationEngine) {
+/** Where on the stack a component sits, and which way its mechanism throws it. */
+function jointOf(id: string) {
+  const som = /^SOM(\d)$/.exec(id);
+  if (som) return { y: 9, bearing: ((Number(som[1]) - 1) / 6) * Math.PI * 2 };
+  if (id.startsWith("SHIELD")) return { y: 41, bearing: id === "SHIELD2" ? Math.PI : 0 };
+  if (id === "PS1") return { y: PS1_TOP, bearing: 0 };
+  if (id === "PS2") return { y: PS2_TOP, bearing: 0 };
+  return { y: PS3_TOP, bearing: 0 };
+}
+
+/**
+ * Height and departure bearing of the separation currently being framed.
+ *
+ * Only the most recent event counts. The hold runs 5.5 s so that consecutive
+ * staging events chain into one continuous shot, but that means hardware from
+ * the previous event is often still inside the window — averaging across it
+ * aimed the PS1 shot at 300°, a blend of the strap-ons that had left three
+ * seconds earlier and the stage actually separating.
+ *
+ * The bearing comes from the component ids, not from where the bodies are. At
+ * the instant of release a body is still exactly on the vehicle so there is no
+ * offset to measure; a moment later the axial drift swamps the lateral one and
+ * a measured angle would swing round to point down the flight axis, dragging
+ * the camera with it.
+ *
+ * Opposed pairs — the two shield halves, or strap-ons on both sides — cancel
+ * out. Those fall back to the first body's bearing, which puts the camera
+ * broadside to the split, exactly where it wants to be.
+ */
+function separationFrame(e: SimulationEngine) {
   const s = e.snapshot();
   const t = s.telemetry;
-  let best = -1;
-  let y = 20;
+
+  let latest = -Infinity;
   for (const b of s.bodies) {
     if (t.missionTime - b.separatedAt > SEP_HOLD) continue;
-    if (b.separatedAt <= best) continue;
-    best = b.separatedAt;
-    y = b.id.startsWith("SOM")
-      ? 9
-      : b.id.startsWith("SHIELD")
-        ? 41
-        : b.id === "PS1"
-          ? PS1_TOP
-          : b.id === "PS2"
-            ? PS2_TOP
-            : PS3_TOP;
+    if (b.separatedAt > latest) latest = b.separatedAt;
   }
-  return y;
+  if (latest === -Infinity) return { y: 20, bearing: 0 };
+
+  let sx = 0;
+  let sz = 0;
+  let first = 0;
+  let n = 0;
+  let y = 20;
+  for (const b of s.bodies) {
+    // Everything released by one keyframe shares a timestamp exactly; the
+    // epsilon only guards against float drift.
+    if (Math.abs(b.separatedAt - latest) > 1e-6) continue;
+    const j = jointOf(b.id);
+    if (n === 0) first = j.bearing;
+    y = j.y;
+    sx += Math.cos(j.bearing);
+    sz += Math.sin(j.bearing);
+    n++;
+  }
+  const bearing = Math.hypot(sx, sz) < 0.15 * n ? first : Math.atan2(sz, sx);
+  return { y, bearing };
 }
 
 interface Shot {
@@ -193,22 +230,30 @@ const SHOTS: Record<Exclude<CameraId, "FREE">, Shot> = {
     shake: 0.75,
   },
   /**
-   * Separation cam: close on the joint that is letting go.
+   * Separation cam: low and broadside to the joint that is letting go.
    *
-   * At 62 m the 44 m stack just fills a 40° frame, so the whole vehicle is in
-   * shot with the separation plane centred. The director used to cover
-   * separations with TRACK — a long-range shot at nearly twice the normal
-   * standoff, the worst possible angle for the one moment worth seeing close.
+   * Three things make this shot work rather than merely point at the vehicle.
+   * It stands 90° off the bearing the hardware is thrown along, so the pieces
+   * swing out across frame instead of straight away from the lens or behind
+   * the stack. It sits below the joint looking up, which is the angle that
+   * reads as something coming off a rocket rather than two objects drifting.
+   * And at 34 m on a 34° lens it frames about 21 m of stack — the joint, the
+   * hardware leaving it and enough vehicle for context — instead of the whole
+   * 44 m at arm's length, where the actual event is a few pixels.
+   *
+   * The drift is a ±9° sway rather than a continuous orbit: over a 5.5 s hold
+   * the old sweep turned 60°, which on top of the 1.6 s cross-fade never let
+   * the shot settle.
    */
   SEP: {
     pos: (v, e, t) => {
-      const y = separationHeight(e);
-      const a = t * 0.19;
-      v.set(Math.cos(a) * 62, y * 0.65 + 6, Math.sin(a) * 62);
+      const { y, bearing } = separationFrame(e);
+      const a = bearing + Math.PI * 0.5 + Math.sin(t * 0.11) * 0.16;
+      v.set(Math.cos(a) * 34, y - 7, Math.sin(a) * 34);
     },
-    look: (v, e) => v.set(0, separationHeight(e), 0),
-    fov: 40,
-    shake: 0.6,
+    look: (v, e) => v.set(0, separationFrame(e).y + 3, 0),
+    fov: 34,
+    shake: 0.7,
   },
   // Orbiting follow shot: the workhorse for space, framed so Earth or Mars
   // sits behind the vehicle rather than pointing into empty black.
